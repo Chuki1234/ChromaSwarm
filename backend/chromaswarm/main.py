@@ -241,12 +241,16 @@ def attachment_store(session: str) -> AttachmentStore:
         raise HTTPException(400, str(e)) from None
 
 
-async def attachments_editable(session: str) -> None:
+async def attachments_editable(session: str, *, deleting: bool = False) -> None:
     if session in RUNNING:
+        if deleting:
+            raise HTTPException(409, "Có thể xóa file đã gửi khi Chroma xử lý xong bước hiện tại.")
         raise HTTPException(409, "Chroma đang xử lý. Bạn đính kèm file khi bước hiện tại hoàn tất nhé.")
     snap = await runner.snapshot(session)
     p = snap.get("pipeline")
-    if p and (p.step in BUILD_STEPS or p.handover_closed):
+    if p and p.step in BUILD_STEPS and deleting:
+        raise HTTPException(409, "Có thể xóa file đã gửi khi Chroma dựng và kiểm tra trang xong.")
+    if p and (p.step in BUILD_STEPS or (p.handover_closed and not deleting)):
         raise HTTPException(409, "Bạn đính kèm file trước khi dựng hoặc ở bước tinh chỉnh trang.")
 
 
@@ -367,9 +371,9 @@ async def change_attachment(session_id: str, attachment_id: str, body: dict) -> 
 @app.delete("/sessions/{session_id}/attachments/{attachment_id}")
 async def remove_attachment(session_id: str, attachment_id: str) -> dict:
     store = attachment_store(session_id)
-    await attachments_editable(session_id)
+    await attachments_editable(session_id, deleting=True)
     async with LOCKS[session_id]:
-        await attachments_editable(session_id)
+        await attachments_editable(session_id, deleting=True)
         try:
             store.remove(attachment_id)
         except FileNotFoundError as e:

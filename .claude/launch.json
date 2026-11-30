@@ -4,14 +4,42 @@
     {
       "name": "backend",
       "runtimeExecutable": "uv",
-      "runtimeArgs": ["run", "--directory", "backend", "uvicorn", "chromaswarm.main:app", "--port", "8100", "--reload"],
+      "runtimeArgs": [
+        "run",
+        "--directory",
+        "backend",
+        "uvicorn",
+        "chromaswarm.main:app",
+        "--port",
+        "8100",
+        "--reload"
+      ],
       "port": 8100
     },
     {
       "name": "studio",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "studio", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "studio",
+        "run",
+        "dev"
+      ],
       "port": 3000
+    },
+    {
+      "name": "suite-formcv",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "--prefix",
+        "workspaces/_suite/formcv/ws/formcv/app",
+        "next",
+        "dev",
+        "workspaces/_suite/formcv/ws/formcv/app",
+        "-p",
+        "3001"
+      ],
+      "port": 3001
     }
   ]
 }

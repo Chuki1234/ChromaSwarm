@@ -207,6 +207,32 @@ def test_upload_is_blocked_during_a_build(client, monkeypatch):
         main.RUNNING.discard("assets-test")
 
 
+@pytest.mark.parametrize("mode", ["creative", "clone"])
+def test_delete_after_handover_and_protect_active_build(client, monkeypatch, isolated_attachment_repository, mode):
+    from chromaswarm import main
+    row = upload(client).json()["attachments"][0]
+    url = f"/sessions/assets-test/attachments/{row['id']}"
+    p = PipelineState(session_id="assets-test", mode=mode)
+
+    async def snapshot(_session):
+        return {"pipeline": p}
+
+    monkeypatch.setattr(main.runner, "snapshot", snapshot)
+    main.RUNNING.add("assets-test")
+    try:
+        assert client.delete(url).status_code == 409
+        assert client.get(url).content == PNG
+    finally:
+        main.RUNNING.discard("assets-test")
+    p.step = Step.B8_DESIGN
+    assert client.delete(url).status_code == 409
+    p.step = Step.B12_HANDOVER
+    p.handover_closed = True
+    assert client.delete(url).json() == {"attachments": []}
+    assert client.get(url).status_code == 404
+    assert not isolated_attachment_repository.files and not isolated_attachment_repository.blobs
+
+
 def test_staging_commit_and_retry_are_atomic_and_idempotent(client, tmp_path):
     base = '/sessions/atomic'
     mid, fid = uuid.uuid4().hex, uuid.uuid4().hex

@@ -52,7 +52,11 @@ pages one page at a time. Full spec: `docs/00_HANDOFF_CLAUDE.md` and
 ## Commands
 
 Shared Creative/Clone attachments: `chromaswarm/attachments.py` + HTTP endpoints
-in `main.py`, Studio `components/attachments.tsx`. Both renderers use uploaded
+in `main.py`, Studio `components/attachments.tsx` (the `useAttachments` hook: drafts,
+upload, retry, removal) shown by the shared `chat-composer.tsx` + `chat-attachments.tsx`
+(one composer for Creative and Clone; built on shadcn/ui in `components/ui/`, see
+`docs/07_STUDIO_UI.md` and `studio/AGENTS.md`). Draft files can be removed at any time;
+sent files only outside B8–B11 / a running step (also after handover). Both renderers use uploaded
 images/logos/videos. Browser drafts use IndexedDB; only Send uploads to private
 Supabase Storage + chat_submissions/chat_attachments. No local upload manifest.
 Runtime materializes cloud assets only in derived app `public/media/` and ZIP.

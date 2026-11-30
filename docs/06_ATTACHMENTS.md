@@ -8,7 +8,10 @@
    của trình duyệt, theo mã phiên. Chưa có POST/upload lên backend hoặc Supabase.
    Preview dùng Blob URL; trạng thái là **bản nháp trên máy**.
 2. Nội dung đang soạn trong composer cũng lưu ở IndexedDB. Reload khôi phục file,
-   vai trò ảnh/logo và nội dung. Nút bỏ file bản nháp chỉ sửa IndexedDB.
+   vai trò ảnh/logo và nội dung. Nút **×** ở góc trên bên phải từng thẻ file/ảnh hiện
+   khi hover hoặc focus bằng bàn phím; trên màn hình cảm ứng luôn hiện nút.
+   Nút xóa trên từng file bản nháp chỉ sửa IndexedDB,
+   vẫn dùng được khi model đang xử lý hoặc phiên đã kết thúc. Xóa xong reload không khôi phục file.
 3. Khi bấm **Gửi**, gửi form Clone hoặc trả lời bằng form: tạo mã lần gửi cố định,
    upload file vào bucket Supabase riêng tư, rồi commit tin nhắn và liên kết file.
    Khi chưa tải đủ file, batch chưa xuất hiện trong assets của pipeline.
@@ -25,6 +28,10 @@
 File **đã gửi** được đọc từ Supabase khi reload. Đổi vai trò hoặc bỏ file đã gửi
 thao tác với bản cloud; thay đổi tài nguyên ở B7 vẫn yêu cầu duyệt lại kế hoạch.
 Không chỉnh file trong lúc pipeline đang chạy hoặc B8–B11 đang dựng/QA.
+Riêng file nháp vẫn xóa được trong lúc này. File đã gửi có thể xóa cả sau khi kết thúc
+phiên: xóa metadata trong DB và object trong Storage. Nút hiển thị lý do nếu file
+đã gửi đang được workflow sử dụng; đợi bước đó xong để xóa. Bản sao trong output
+app/ZIP đã dựng trước đó không bị sửa bởi thao tác dọn file đính kèm.
 
 ## Nơi lưu dữ liệu
 
@@ -97,6 +104,11 @@ nút đính kèm, không downscale/gửi ảnh base64 qua WebSocket.
 - Không gọi model trong các phép thử storage/UI mẫu này. Hai file cloud mẫu đã
   được xóa sau kiểm tra; bản local được để ở phiên trống cho người dùng test.
 - Studio typegen, TypeScript, ESLint và `git diff --check` qua.
+- Bổ sung kiểm thử xóa: **28 test backend qua, 1 E2E app được skip** trong lượt test attachment;
+  **2 E2E Studio qua** với xóa nháp ở Creative/Clone, xóa nháp khi model chạy,
+  xóa file đã gửi sau khi kết thúc phiên, reload không hiện lại và lỗi xóa giữ file để thử lại.
+  Kiểm tra thêm hover ảnh/thẻ file, focus bằng bàn phím, vị trí nút ở góc phải và
+  thao tác tap trên trình duyệt giả lập cảm ứng đều qua.
 
 Tham khảo thiết kế lưu trữ: [IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Using_IndexedDB),
 [bucket riêng tư của Supabase](https://supabase.com/docs/guides/storage/buckets/fundamentals).

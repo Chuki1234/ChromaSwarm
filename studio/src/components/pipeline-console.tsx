@@ -2,7 +2,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BuildPanel } from "@/components/build-panel";
-import { AttachmentPicker, useAttachments, type AttachmentTools } from "@/components/attachments";
+import { useAttachments } from "@/components/attachments";
+import { ChatComposer } from "@/components/chat-composer";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Progress } from "@/components/ui/progress";
 import { loadThread, savedThread, saveThread, STATUS, useCloneSessions, type Saved, saveDraft as saveCloneDraft } from "@/components/clone-history";
 import { CloneSource, QuestionCard, type Answer, type Question } from "@/components/question-card";
 
@@ -223,8 +228,9 @@ export function PipelineConsole() {
   const briefShown = useRef(false); // and the build team's preparation sheet (CLONE_BRIEF.md)
   const sketchShown = useRef({ read: false, built: false }); // and the sketches (B2 reading, B10 rebuild)
   const endRef = useRef<HTMLDivElement>(null);
-  const assetTools = useAttachments(activeSession, busy || !!snap?.running
-    || ["B8", "B9", "B10", "B11"].includes(snap?.state.step ?? "") || !!snap?.state.handover_closed);
+  const assetsInUse = busy || !!snap?.running || ["B8", "B9", "B10", "B11"].includes(snap?.state.step ?? "");
+  const assetTools = useAttachments(activeSession, assetsInUse || !!snap?.state.handover_closed,
+    assetsInUse ? "Có thể xóa file đã gửi khi Chroma xử lý xong bước hiện tại." : null);
 
   const draft = assetTools.text;
   const setDraft = assetTools.setText;
@@ -489,18 +495,18 @@ export function PipelineConsole() {
 
       <main className="flex min-w-0 flex-1 flex-col">
         <header className={`flex h-14 shrink-0 items-center gap-2 border-b border-line px-2 sm:gap-3 sm:px-4 ${empty ? "md:hidden" : ""}`}>
-          <button type="button" onClick={() => setPanelOpen(true)} aria-label="Mở lịch sử phiên" data-swarm-id="open-panel"
+          <Button variant="ghost" type="button" onClick={() => setPanelOpen(true)} aria-label="Mở lịch sử phiên" data-swarm-id="open-panel"
             data-swarm-role="button" className="grid size-10 place-items-center rounded-lg hover:bg-surface md:hidden">
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-          </button>
+          </Button>
           {empty ? (
             <span className="font-semibold">ChromaSwarm</span>
           ) : (
-            <button type="button" onClick={changeMode} data-swarm-id="change-mode" data-swarm-role="button"
+            <Button variant="ghost" type="button" onClick={changeMode} data-swarm-id="change-mode" data-swarm-role="button"
               className="flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-sm text-fg-2 transition-colors duration-200 hover:bg-surface hover:text-fg">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
               Đổi sang {cloneMode ? "Creative" : "Clone"}
-            </button>
+            </Button>
           )}
           {!empty && (
             <span className="hidden whitespace-nowrap rounded-full border border-line px-3 py-1 text-xs text-fg-2 sm:inline">
@@ -508,7 +514,7 @@ export function PipelineConsole() {
             </span>
           )}
           {!empty && (
-            <button type="button" onClick={toggleProgress} aria-pressed={progressOpen} aria-controls="progress-panel"
+            <Button variant="ghost" type="button" onClick={toggleProgress} aria-pressed={progressOpen} aria-controls="progress-panel"
               data-swarm-id="toggle-progress" data-swarm-role="button"
               className={`ml-auto flex h-10 min-w-0 items-center gap-2 rounded-lg border px-3 text-sm transition-colors duration-200 ${progressOpen ? "border-line-strong bg-surface text-fg" : "border-line text-fg-2 hover:bg-surface hover:text-fg"}`}>
               {working ? <span className="dot-live size-2 shrink-0 rounded-full bg-accent" aria-hidden />
@@ -516,7 +522,7 @@ export function PipelineConsole() {
               <span className="hidden truncate sm:inline">{steps[stepIdx]?.label}</span>
               <span className="font-mono text-xs tabular-nums text-fg-2">{stepIdx + 1}/{steps.length}</span>
               <span className="sr-only">Tiến trình</span>
-            </button>
+            </Button>
           )}
         </header>
 
@@ -524,30 +530,28 @@ export function PipelineConsole() {
           <EmptyState mode={mode} setMode={chooseMode} status={status}>
             <div className="stack-cell">
               <div data-hidden={mode !== "creative"} aria-hidden={mode !== "creative"} className="flex flex-col gap-4">
-                <Composer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={status !== "open" || mode !== "creative"}
-                  attachments={assetTools} busy={busy || assetTools.busy} big placeholder="Ví dụ: Landing page bán gốm thủ công, phong cách ấm áp, khách 25–40 tuổi, muốn họ bấm Đặt hàng" />
+                <ChatComposer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={status !== "open" || mode !== "creative"}
+                  attachments={assetTools} busy={busy || assetTools.busy} big placeholder="Hỏi Chroma hoặc mô tả ý tưởng của bạn…" />
                 <p className="px-2 text-xs text-fg-3">Gợi ý — bấm để thử ngay:</p>
                 <ul className="grid gap-3 sm:grid-cols-2" aria-label="Gợi ý">
                   {EXAMPLES.map((e) => (
                     <li key={e.text}>
-                      <button type="button" tabIndex={mode === "creative" ? 0 : -1} disabled={busy || status !== "open"} onClick={() => submit(e.text)}
+                      <Button variant="choice" type="button" tabIndex={mode === "creative" ? 0 : -1} disabled={busy || status !== "open"} onClick={() => submit(e.text)}
                         data-swarm-role="button"
                         className="group flex h-full w-full flex-col gap-2 rounded-2xl border border-line bg-elevated p-4 text-left shadow-card transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-float disabled:opacity-50">
                         <span className="self-start rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent">{e.tag}</span>
                         <span className="text-sm leading-relaxed text-fg-2 group-hover:text-fg">{e.text}</span>
-                      </button>
+                      </Button>
                     </li>
                   ))}
                 </ul>
               </div>
               {/* self-start: the card keeps its own height instead of stretching to the taller Creative panel */}
               <div data-hidden={mode !== "clone"} aria-hidden={mode !== "clone"}
-                className="self-start rounded-3xl border border-line bg-elevated p-6 shadow-card">
+                className="self-start">
                 {/* inert while hidden: its fields must not take focus behind the Creative panel */}
                 <fieldset disabled={mode !== "clone"} className="contents">
-                  <CloneSource busy={busy || assetTools.busy || status !== "open"} onAnswer={submitClone}>
-                    <AttachmentPicker tools={assetTools} />
-                  </CloneSource>
+                  <CloneSource busy={busy || assetTools.busy || status !== "open"} onAnswer={submitClone} attachments={assetTools} />
                 </fieldset>
               </div>
             </div>
@@ -636,7 +640,7 @@ export function PipelineConsole() {
             </div>
             <div className="shrink-0 px-4 pb-4 pt-2">
               <div className="mx-auto w-full max-w-3xl">
-                <Composer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy || assetTools.busy} attachments={assetTools}
+                <ChatComposer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy || assetTools.busy} attachments={assetTools}
                   placeholder={cloneRefine ? "Ghi góp ý để tinh chỉnh trang này (vd: tông tối hơn, khoảng cách gọn hơn)…"
                     : cloneMode ? "Clone mode: điền form trong hội thoại ở trên" : "Trả lời Chroma, hỏi lại (vd: “Bento là gì?”) hoặc đổi ý…"} />
                 <p className="mt-2 text-center text-xs text-fg-3">Chroma chỉ dựng sau khi bạn duyệt kế hoạch ở bước B7.</p>
@@ -695,7 +699,7 @@ function ActivityBlock({ title, stepNo, notes, active, until }: {
         )}
       </span>
       <div className="flex min-w-0 flex-1 flex-col">
-        <button type="button" aria-expanded={notes.length ? open : undefined} disabled={!notes.length} onClick={() => setManual(!open)}
+        <Button variant="ghost" type="button" aria-expanded={notes.length ? open : undefined} disabled={!notes.length} onClick={() => setManual(!open)}
           data-swarm-role="button" aria-live={active ? "polite" : undefined}
           className="-mx-2 flex min-h-11 items-center gap-2 rounded-lg px-2 text-left text-sm transition-colors duration-200 enabled:hover:bg-surface disabled:cursor-default">
           <span className={`min-w-0 truncate ${active ? "shimmer font-medium" : "text-fg-2"}`}>
@@ -703,7 +707,7 @@ function ActivityBlock({ title, stepNo, notes, active, until }: {
           </span>
           <span className="shrink-0 font-mono text-xs tabular-nums text-fg-3">{meta}</span>
           {notes.length > 0 && <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden className="chev ml-auto shrink-0 text-fg-3"><path d="m6 4 4 4-4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-        </button>
+        </Button>
         {open && notes.length > 0 && (
           <ol className="ml-1 mt-1 flex flex-col gap-2 border-l border-line pb-1 pl-4" aria-label={`Chi tiết: ${title}`}>
             {notes.map((n, k) => (
@@ -785,11 +789,11 @@ function SpecSections({ spec, busy, onChange }: {
           const name = String(s.data.name ?? s.section);
           return (
             <li key={s.id}>
-              <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 text-sm hover:bg-surface">
-                <input type="checkbox" checked={build} onChange={(e) => onChange(s.id, name, e.target.checked)}
-                  className="size-4 accent-[var(--accent)]" data-swarm-id={`spec-${s.section}`} data-swarm-role="input" />
+              <Label htmlFor={`spec-${s.id}`} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 text-sm hover:bg-surface">
+                <Checkbox id={`spec-${s.id}`} checked={build} onCheckedChange={(value) => onChange(s.id, name, value === true)}
+                  data-swarm-id={`spec-${s.section}`} data-swarm-role="input" />
                 <span className={build ? "" : "text-fg-3 line-through"}>{name}</span>
-              </label>
+              </Label>
             </li>
           );
         })}
@@ -866,43 +870,6 @@ function Assistant({ children }: { children: React.ReactNode }) {
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-3 pt-1">{children}</div>
     </li>
-  );
-}
-
-function Composer({ value, onChange, onSubmit, disabled, busy, placeholder, big = false, attachments }: {
-  value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; busy: boolean;
-  placeholder: string; big?: boolean; attachments?: AttachmentTools;
-}) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [value]);
-  const ready = !disabled && !busy && (!!value.trim() || !!attachments?.pending);
-  return (
-    <form className={`flex flex-col gap-2 rounded-3xl border border-line bg-elevated shadow-card transition-[border-color,box-shadow] duration-200 focus-within:border-accent/50 focus-within:shadow-float ${big ? "p-3" : "p-2"}`}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
-      onDrop={(e) => { e.preventDefault(); if (attachments) void attachments.add(Array.from(e.dataTransfer.files)); }}
-      onPaste={(e) => { if (e.clipboardData.files.length && attachments) { e.preventDefault(); void attachments.add(Array.from(e.clipboardData.files)); } }}
-      onSubmit={(e) => { e.preventDefault(); onSubmit(); }} data-swarm-section="chat-bar">
-      {attachments && <div className="px-2 pt-1"><AttachmentPicker tools={attachments} /></div>}
-      <div className="flex items-end gap-2">
-      <label htmlFor={big ? "prompt-input" : "chat-input"} className="sr-only">Nhắn cho Chroma</label>
-      <textarea id={big ? "prompt-input" : "chat-input"} ref={ref} rows={1} value={value} disabled={disabled || busy || attachments?.disabled} placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSubmit(); }
-        }}
-        className={`max-h-[200px] flex-1 resize-none bg-transparent px-3 py-2 leading-relaxed outline-none placeholder:text-fg-3 disabled:cursor-not-allowed ${big ? "min-h-[88px] text-base" : "text-sm"}`}
-        data-swarm-id="chat-input" data-swarm-role="input" />
-      <button type="submit" disabled={!ready} aria-label="Gửi" data-swarm-id="chat-send" data-swarm-role="button"
-        className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-fg shadow-card transition-[background-color,opacity,transform] duration-200 hover:bg-accent-hover active:scale-95 disabled:bg-line-strong disabled:text-elevated disabled:shadow-none">
-        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden><path d="M9 14V4m0 0L4.5 8.5M9 4l4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      </button>
-      </div>
-    </form>
   );
 }
 
@@ -993,15 +960,15 @@ function HistorySidebar({ open, onClose, status, onRestart, onOpen, current, ses
         aria-label="Lịch sử phiên" data-swarm-section="history">
         <div className="flex h-10 items-center justify-between gap-2 px-2">
           <span className="flex items-center gap-2 font-semibold text-accent"><Logo size={20} /><span className="text-fg">ChromaSwarm</span></span>
-          <button type="button" onClick={onClose} aria-label="Đóng lịch sử phiên" className="grid size-10 place-items-center rounded-lg hover:bg-surface md:hidden">
+          <Button variant="ghost" type="button" onClick={onClose} aria-label="Đóng lịch sử phiên" className="grid size-10 place-items-center rounded-lg hover:bg-surface md:hidden">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-          </button>
+          </Button>
         </div>
-        <button type="button" onClick={onRestart} data-swarm-id="restart-session" data-swarm-role="button"
+        <Button variant="outline" type="button" onClick={onRestart} data-swarm-id="restart-session" data-swarm-role="button"
           className="flex h-11 items-center gap-2 rounded-xl border border-line bg-elevated px-3 text-sm shadow-card transition-colors duration-200 hover:border-line-strong">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
           Phiên mới
-        </button>
+        </Button>
         <nav aria-label="Các phiên" className="-mx-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1">
           <p className="px-2 pb-1 pt-2 text-xs font-medium text-fg-3">Đang mở</p>
           <div aria-current="page" className="flex flex-col gap-0.5 rounded-lg bg-surface px-3 py-2">
@@ -1017,14 +984,14 @@ function HistorySidebar({ open, onClose, status, onRestart, onOpen, current, ses
             <ul className="flex flex-col gap-0.5">
               {others.map((s) => (
                 <li key={s.id}>
-                  <button type="button" onClick={() => onOpen(s.id)} data-swarm-id={`open-session-${s.id}`} data-swarm-role="button"
+                  <Button variant="ghost" type="button" onClick={() => onOpen(s.id)} data-swarm-id={`open-session-${s.id}`} data-swarm-role="button"
                     title={s.url ?? undefined}
-                    className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-surface">
+                    className="h-auto w-full flex-col items-start justify-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-surface">
                     <span className="truncate text-sm">{s.title || hostOf(s.url) || s.id}</span>
                     <span className="truncate text-xs text-fg-3">
                       {STATUS[s.status] ?? s.status}{s.fidelity != null && ` · giống ${Math.round(s.fidelity)}%`} · {ago(s.updated_at)}
                     </span>
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -1060,17 +1027,15 @@ function ProgressPanel({ onClose, snap, stepIdx, steps, clone, working }: {
         aria-label="Tiến trình" data-swarm-section="step-tracker">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-medium">Tiến trình</h2>
-          <button type="button" onClick={onClose} aria-label="Đóng tiến trình" data-swarm-id="close-progress" data-swarm-role="button"
+          <Button variant="ghost" type="button" onClick={onClose} aria-label="Đóng tiến trình" data-swarm-id="close-progress" data-swarm-role="button"
             className="grid size-10 place-items-center rounded-lg hover:bg-surface">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-          </button>
+          </Button>
         </div>
         <div className="flex flex-col gap-2">
           <div className="flex justify-between text-xs text-fg-2"><span>{working ? "Chroma đang làm việc" : "Tiến độ dự án"}</span><span className="font-mono">{stepIdx + 1}/{STEPS.length}</span></div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-surface" role="progressbar" aria-label="Tiến độ 12 bước"
-            aria-valuemin={1} aria-valuemax={STEPS.length} aria-valuenow={stepIdx + 1}>
-            <div className="h-full rounded-full bg-accent transition-[width] duration-700 ease-out" style={{ width: `${((stepIdx + 1) / STEPS.length) * 100}%` }} />
-          </div>
+          <Progress className="h-1.5 bg-surface" aria-label="Tiến độ 12 bước"
+            value={((stepIdx + 1) / STEPS.length) * 100} />
         </div>
         <nav aria-label="Các bước" className="flex flex-col gap-3">
           {phases.map((phase) => (
