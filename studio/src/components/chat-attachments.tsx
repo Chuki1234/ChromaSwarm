@@ -1,23 +1,28 @@
 "use client";
 
 import { useRef } from "react";
-import { FileText, ImagePlus, LoaderCircle, Paperclip, Plus, Video, X } from "lucide-react";
+import { FileText, Globe, ImagePlus, LoaderCircle, Paperclip, Plus, Video, X } from "lucide-react";
 import { ATTACHMENT_ACCEPT, type Attachment, type AttachmentTools } from "@/components/attachments";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
-  DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
+  DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+/** Composer web search mode (backend agents/web_search.py): the next messages are answered from the web. */
+export type WebSearchMode = { on: boolean; available: boolean; unavailableReason?: string; setOn: (on: boolean) => void };
+
 const FILE_TYPES = [
-  { label: "Thêm ảnh hoặc logo", icon: ImagePlus, accept: ".png,.jpg,.jpeg,.webp,.gif,.avif,.svg", hint: "PNG, JPG, SVG…" },
-  { label: "Thêm video", icon: Video, accept: ".mp4,.webm,.mov", hint: "MP4, WebM, MOV" },
-  { label: "Thêm tài liệu", icon: Paperclip, accept: ".pdf,.txt,.md,.csv,.json", hint: "PDF, văn bản, dữ liệu" },
+  { label: "Thêm ảnh hoặc logo", icon: ImagePlus, accept: ".png,.jpg,.jpeg,.webp,.gif,.avif,.svg" },
+  { label: "Thêm video", icon: Video, accept: ".mp4,.webm,.mov" },
+  { label: "Thêm tài liệu", icon: Paperclip, accept: ".pdf,.txt,.md,.csv,.json" },
 ];
+const ITEM = "min-h-11 cursor-pointer gap-3 rounded-xl px-3 text-sm text-fg";
 const bytes = (n: number) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 
-export function AttachmentMenu({ tools }: { tools: AttachmentTools }) {
+/** The composer's “+”, like ChatGPT's: add files, then switch tools (web search) for the next messages. */
+export function ComposerMenu({ tools, search }: { tools: AttachmentTools; search?: WebSearchMode }) {
   const picker = useRef<HTMLInputElement>(null);
   const locked = tools.disabled || tools.busy;
   const choose = (accept: string) => {
@@ -32,29 +37,51 @@ export function AttachmentMenu({ tools }: { tools: AttachmentTools }) {
         onChange={(e) => { if (e.target.files?.length) void tools.add(Array.from(e.target.files)); e.target.value = ""; }} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon" type="button" disabled={locked} aria-label="Đính kèm file"
-            title="Thêm ảnh, logo, video hoặc tài liệu" data-swarm-id="attach-file" data-swarm-role="button"
-            className="rounded-full text-fg-2 hover:bg-surface data-[state=open]:bg-surface [&_svg]:size-6">
+          <Button variant="ghost" size="icon" type="button" disabled={locked && !search?.available}
+            aria-label="Thêm file và công cụ" title="Thêm file và công cụ" data-swarm-id="attach-file" data-swarm-role="button"
+            className="rounded-full text-fg-2 hover:bg-surface hover:text-fg data-[state=open]:bg-surface data-[state=open]:text-fg [&_svg]:size-6">
             {tools.busy ? <LoaderCircle className="size-5 animate-spin" aria-hidden /> : <Plus className="size-6" strokeWidth={1.8} aria-hidden />}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top" sideOffset={10} collisionPadding={16}
-          className="w-72 max-w-[calc(100vw-2rem)] rounded-2xl border-line p-2 shadow-float">
-          <DropdownMenuLabel className="px-3 pb-2 pt-1 text-xs font-normal text-fg-3">Thêm vào cuộc trò chuyện</DropdownMenuLabel>
+        <DropdownMenuContent align="start" side="top" sideOffset={8} collisionPadding={16}
+          className="w-64 max-w-[calc(100vw-2rem)] rounded-2xl border-line p-1.5 shadow-float">
           <DropdownMenuGroup>
-            {FILE_TYPES.map(({ label, icon: Icon, accept, hint }) => (
-              <DropdownMenuItem key={label} onSelect={() => choose(accept)}
-                className="min-h-12 cursor-pointer gap-3 rounded-xl px-3 py-2">
-                <Icon className="size-5 text-fg-2" strokeWidth={1.8} aria-hidden />
-                <span className="flex flex-col gap-0.5"><span>{label}</span><span className="text-xs text-fg-3">{hint}</span></span>
+            {FILE_TYPES.map(({ label, icon: Icon, accept }) => (
+              <DropdownMenuItem key={label} disabled={locked} onSelect={() => choose(accept)} className={ITEM}>
+                <Icon className="size-5 text-fg-2" strokeWidth={1.8} aria-hidden />{label}
               </DropdownMenuItem>
             ))}
           </DropdownMenuGroup>
-          <DropdownMenuSeparator className="my-2 bg-line" />
-          <p className="px-3 pb-1 text-xs leading-relaxed text-fg-3">Tối đa 25 MB/file. File được lưu nháp đến khi bạn gửi.</p>
+          {search && <>
+            <DropdownMenuSeparator className="mx-2 my-1.5 bg-line" />
+            <DropdownMenuCheckboxItem indicator="end" checked={search.on} disabled={!search.available}
+              onCheckedChange={(on) => search.setOn(on === true)} data-swarm-id="web-search-toggle" data-swarm-role="button"
+              className={`${ITEM} data-[indicator=end]:pl-3 data-[indicator=end]:pr-9 [&>span:first-child_svg]:text-accent`}>
+              <Globe className="size-5 text-fg-2" strokeWidth={1.8} aria-hidden />
+              <span className="flex min-w-0 flex-col">
+                <span>Tìm kiếm trên mạng</span>
+                {!search.available && search.unavailableReason && <span className="text-xs text-fg-3">{search.unavailableReason}</span>}
+              </span>
+            </DropdownMenuCheckboxItem>
+          </>}
+          <p className="px-3 pb-1.5 pt-2 text-xs leading-relaxed text-fg-3">Tối đa 25 MB mỗi file, lưu nháp đến khi bạn gửi.</p>
         </DropdownMenuContent>
       </DropdownMenu>
     </>
+  );
+}
+
+/** The toolbar pill of an active mode, as ChatGPT shows “Search”: one click turns it off. */
+export function WebSearchPill({ search, disabled }: { search?: WebSearchMode; disabled: boolean }) {
+  if (!search?.on) return null;
+  return (
+    <Button variant="ghost" type="button" disabled={disabled} onClick={() => search.setOn(false)}
+      aria-label="Tắt tìm kiếm trên mạng" title="Tắt tìm kiếm trên mạng" data-swarm-id="web-search-off" data-swarm-role="button"
+      className="group min-h-11 shrink-0 gap-1.5 rounded-full px-3 text-accent hover:bg-accent-soft hover:text-accent">
+      <Globe className="size-4" strokeWidth={1.8} aria-hidden />
+      <span>Tìm kiếm</span>
+      <X className="size-3.5 opacity-60 group-hover:opacity-100" strokeWidth={2} aria-hidden />
+    </Button>
   );
 }
 

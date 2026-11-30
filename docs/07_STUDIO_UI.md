@@ -48,6 +48,12 @@ phải 12px. Dùng cơ chế chọn native trên desktop/mobile, lưu vai trò n
   field/action trên từng form. `className` tại nơi dùng chỉ điều chỉnh bố cục/ngữ cảnh.
 - Component nghiệp vụ tiếp tục ghép từ các primitive này; pipeline/API/luồng lưu file
   không phụ thuộc thư viện giao diện.
+- Studio chỉ có giao diện sáng. `globals.css` gắn biến thể `dark:` của shadcn vào lớp
+  `.dark` (không bao giờ bật), nên hệ điều hành ở chế độ tối không làm field, select,
+  nút outline bị xám nữa.
+- `Button` có sẵn `shrink-0` và `whitespace-nowrap`. Nút chứa nhãn cần rút gọn
+  (`truncate`) phải thêm `shrink` (VD nút tiến trình trên header). Nút dạng cột chứa
+  nhiều dòng chữ dùng `items-stretch`, không dùng `items-start`.
 
 Chuyển dần phần còn lại khi sửa tương ứng: bộ chuyển Creative/Clone dạng segmented,
 drawer lịch sử/tiến trình, các khối hội thoại và preview riêng của Chroma.
@@ -65,9 +71,27 @@ chính cho cấu trúc chatbox; giữ màu sáng, xanh emerald và font của Ch
 - `ChatComposer`: khung chung, thẻ file phía trên, textarea tự giãn, thanh công cụ
   dưới cùng với dấu cộng bên trái và nút gửi tròn bên phải. Dùng ở màn hình đầu
   Creative, form URL Clone và chat đang diễn ra; không tách hai thiết kế theo mode.
-- `chat-attachments.tsx`: menu dùng Radix/shadcn DropdownMenu (điều hướng bằng phím,
-  Escape và trả focus), ba nhóm mở file chooser với bộ lọc phù hợp. Menu tự tránh
-  mép viewport; không thêm action chưa có chức năng như tạo ảnh/ghi âm.
+- `chat-attachments.tsx` › `ComposerMenu`: dấu cộng "Thêm file và công cụ" mở menu
+  Radix/shadcn DropdownMenu giống ChatGPT: ba mục file (ảnh/logo, video, tài liệu),
+  mỗi mục mở file chooser với bộ lọc riêng; một đường kẻ; rồi công cụ
+  **Tìm kiếm trên mạng** (`DropdownMenuCheckboxItem`, dấu ✓ bên phải, thêm tùy chọn
+  `indicator="end"` trong `ui/dropdown-menu.tsx`). Mỗi mục cao 44px, chỉ icon + nhãn;
+  giới hạn file ghi ở cuối menu. Điều hướng bằng phím, Escape trả focus về dấu cộng,
+  menu tự tránh mép viewport. Không thêm công cụ chưa có chức năng (tạo ảnh, ghi âm…).
+- Tìm kiếm trên mạng chỉ có ở chat Creative (màn hình đầu và hội thoại); Clone không có
+  vì nói chuyện qua form link và góp ý tinh chỉnh. Khi bật: pill "🌐 Tìm kiếm ×" cạnh dấu
+  cộng (bấm để tắt), placeholder đổi thành "Tìm kiếm trên mạng…". Chế độ giữ nguyên đến
+  khi người dùng tắt, giống ChatGPT. Tin nhắn gửi kèm `web: true`. Bong bóng của người
+  dùng có nhãn "Tìm kiếm trên mạng"; câu trả lời có hàng nguồn (tên miền, tiêu đề khi
+  hover, mở tab mới). Trong lúc chờ, khối hoạt động ghi "Đang tìm kiếm trên mạng…".
+  Backend không hỗ trợ thì mục bị mờ, kèm lý do.
+- Backend (`agents/web_search.py`): công cụ `openrouter:web_search` với
+  `tool_choice: "required"`. Nếu để model tự quyết, model nhỏ trả lời theo trí nhớ và
+  sai; plugin `web` cũ đã ngừng trả kết quả. Câu trả lời tối đa 180 từ, tóm tắt bằng lời
+  của Chroma, tối đa 5 nguồn http(s). Không bao giờ resume graph: câu hỏi đang chờ,
+  cổng duyệt B7 và kế hoạch giữ nguyên. Khoảng $0.007 mỗi lần tìm cộng token, chỉ chạy
+  khi người dùng bật. `CHROMASWARM_WEB_SEARCH=0` để tắt; kiểm tra thật bằng
+  `uv run python -m chromaswarm.agents.web_search "câu hỏi"`.
 - Thẻ file theo hàng cuộn ngang, có thumbnail, trạng thái nháp/đã gửi và vai trò
   ảnh/logo. Nút × ở góc phải hiện khi hover/focus, luôn hiện trên cảm ứng.
 - Giữ kéo thả, paste file, gửi bằng Enter, xuống dòng bằng Shift+Enter và hỗ trợ IME.
@@ -85,5 +109,10 @@ chính cho cấu trúc chatbox; giữ màu sáng, xanh emerald và font của Ch
   gửi/xóa file ở cả hai mode, hover/focus/touch nút xóa, menu vai trò và padding icon,
   checkbox Clone, tab tài liệu bằng bàn phím và giá trị thanh tiến trình.
 - Kiểm tra không tràn ngang ở 375px. Không gọi model hoặc ghi vào Supabase thật trong E2E.
+- `test_web_search.py` (offline) và `test_web_search_e2e.py` (Chromium, tìm kiếm giả):
+  bật/tắt bằng phím và pill, Clone không có mục tìm kiếm, câu trả lời có nguồn, câu
+  hỏi B1 vẫn chờ sau khi tìm kiếm, field không xám khi hệ điều hành ở chế độ tối,
+  nút tiến trình không tràn ở 320/375/768px. Đã chạy thật một lần qua OpenRouter
+  (qwen3.8-flash): 5 nguồn, nội dung đúng.
 - Luồng mới còn kiểm tra menu bằng Enter/ArrowDown/Escape, focus trở về dấu cộng,
   mở native chooser cho ảnh/tài liệu/video, menu trên cảm ứng và ảnh chụp ở cả hai mode.

@@ -56,7 +56,11 @@ in `main.py`, Studio `components/attachments.tsx` (the `useAttachments` hook: dr
 upload, retry, removal) shown by the shared `chat-composer.tsx` + `chat-attachments.tsx`
 (one composer for Creative and Clone; built on shadcn/ui in `components/ui/`, see
 `docs/07_STUDIO_UI.md` and `studio/AGENTS.md`). Draft files can be removed at any time;
-sent files only outside B8–B11 / a running step (also after handover). Both renderers use uploaded
+sent files only outside B8–B11 / a running step (also after handover). The composer's
+“+” menu also holds **Tìm kiếm trên mạng** (Creative chat only): messages sent with it on
+(`{"type":"chat","web":true}`) are answered from the web with sources by
+`agents/web_search.py` (OpenRouter `openrouter:web_search`, search required) and never
+resume the graph; `CHROMASWARM_WEB_SEARCH=0` turns it off. Both renderers use uploaded
 images/logos/videos. Browser drafts use IndexedDB; only Send uploads to private
 Supabase Storage + chat_submissions/chat_attachments. No local upload manifest.
 Runtime materializes cloud assets only in derived app `public/media/` and ZIP.

@@ -204,6 +204,25 @@ class OpenAICompatChat:
             raise LLMError("output budget used up by reasoning before any answer (raise max_tokens or lower effort)")
         return parse_json_object(content)
 
+    def complete_text(self, system: str, user: str, *, extra_body: dict[str, Any] | None = None,
+                      max_tokens: int = 900) -> tuple[str, list[dict[str, Any]]]:
+        """Plain prose out, plus the message's annotations (OpenRouter web search: url_citation entries)."""
+        body = {**(self._extra_body() or {}), **(extra_body or {})}
+        try:
+            resp = self._client.chat.completions.create(
+                model=self.model, messages=self._messages(system, user, None), temperature=0.2,
+                max_tokens=max_tokens, extra_body=body or None)
+        except Exception as e:
+            raise LLMError(f"{type(e).__name__}: {e}") from e
+        if not resp.choices:
+            raise LLMError("empty response")
+        message = resp.choices[0].message
+        text = _THINK.sub("", message.content or "").strip()
+        if not text:
+            raise LLMError("empty answer")
+        notes = getattr(message, "annotations", None) or []
+        return text, [n if isinstance(n, dict) else n.model_dump() for n in notes]
+
 
 def main() -> int:
     """`uv run python -m chromaswarm.agents.llm`: check the configured models end to end."""

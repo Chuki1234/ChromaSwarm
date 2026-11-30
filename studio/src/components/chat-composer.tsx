@@ -3,7 +3,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, LoaderCircle, Paperclip } from "lucide-react";
 import type { AttachmentTools } from "@/components/attachments";
-import { AttachmentFeedback, AttachmentList, AttachmentMenu } from "@/components/chat-attachments";
+import { AttachmentFeedback, AttachmentList, ComposerMenu, WebSearchPill, type WebSearchMode } from "@/components/chat-attachments";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,15 +14,19 @@ type Props = {
   disabled: boolean; busy: boolean; placeholder: string; big?: boolean;
   attachments?: AttachmentTools; label?: string; submitLabel?: string;
   allowAttachmentOnly?: boolean; inputMode?: "text" | "url";
+  /** Web search mode (Creative chat only): a toggle in the “+” menu and a pill in the toolbar. */
+  search?: WebSearchMode;
 };
 
 /** Shared Creative/Clone composer, based on the user's ChatGPT interaction reference. */
 export function ChatComposer({ value, onChange, onSubmit, disabled, busy, placeholder, big = false,
-  attachments, label = "Nhắn cho Chroma", submitLabel = "Gửi", allowAttachmentOnly = true, inputMode = "text" }: Props) {
+  attachments, label = "Nhắn cho Chroma", submitLabel = "Gửi", allowAttachmentOnly = true, inputMode = "text", search }: Props) {
+  const searching = !!search?.on;
   const id = useId();
   const ref = useRef<HTMLTextAreaElement>(null);
   const [dragging, setDragging] = useState(false);
-  const ready = !disabled && !busy && (!!value.trim() || (allowAttachmentOnly && !!attachments?.pending));
+  // A web search needs words; files alone go through the normal chat.
+  const ready = !disabled && !busy && (!!value.trim() || (allowAttachmentOnly && !searching && !!attachments?.pending));
   const canAttach = attachments && !attachments.disabled && !attachments.busy;
   useLayoutEffect(() => {
     const field = ref.current;
@@ -43,7 +47,7 @@ export function ChatComposer({ value, onChange, onSubmit, disabled, busy, placeh
         <Label htmlFor={id} className="sr-only">{label}</Label>
         <Textarea id={id} ref={ref} rows={1} value={value} disabled={disabled || busy || attachments?.disabled}
           inputMode={inputMode} autoCapitalize={inputMode === "url" ? "none" : "sentences"} autoCorrect={inputMode === "url" ? "off" : undefined}
-          placeholder={placeholder} onChange={(e) => onChange(e.target.value)}
+          placeholder={searching ? "Tìm kiếm trên mạng…" : placeholder} onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault(); if (ready) onSubmit();
@@ -52,9 +56,9 @@ export function ChatComposer({ value, onChange, onSubmit, disabled, busy, placeh
           data-swarm-id={inputMode === "url" ? "clone-url" : "chat-input"} data-swarm-role="input"
           className={cn("max-h-[200px] min-h-12 w-full resize-none rounded-none border-0 bg-transparent px-4 py-3 text-base leading-relaxed shadow-none focus-visible:ring-0 md:text-base", big && "min-h-20")} />
         <div className="flex items-center justify-between gap-3 px-1 pt-1">
-          <div className="flex min-w-0 items-center gap-2">
-            {attachments && <AttachmentMenu tools={attachments} />}
-            <span className="truncate text-xs text-fg-3">{attachments?.files.length ? `${attachments.files.length} file đính kèm` : "Ảnh, logo, video, tài liệu"}</span>
+          <div className="flex min-w-0 items-center gap-1">
+            {attachments && <ComposerMenu tools={attachments} search={search} />}
+            <WebSearchPill search={search} disabled={disabled || busy} />
           </div>
           <Button size="icon" type="submit" disabled={!ready} aria-label={submitLabel} title={submitLabel}
             data-swarm-id={inputMode === "url" ? "clone-submit" : "chat-send"} data-swarm-role="button"

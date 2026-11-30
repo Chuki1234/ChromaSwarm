@@ -31,7 +31,8 @@ from chromaswarm.agents.chat import LLMChat, RuleChat
 from chromaswarm.attachments import AttachmentStore, MAX_FILE_BYTES, MAX_FILES, SAFE_ID, public_rows, apply_to_state
 from chromaswarm.attachment_repository import StorageUnavailable
 from chromaswarm.agents.consultant import RuleBasedConsultant
-from chromaswarm.agents.llm import LLMConfig, OpenAICompatChat
+from chromaswarm.agents.llm import LLMConfig, LLMError, OpenAICompatChat
+from chromaswarm.agents.web_search import build_web_search
 from chromaswarm.agents.llm_consultant import LLMConsultant
 from chromaswarm.build.runtime import LocalBuildRuntime
 from chromaswarm.agents.brief import build_brief_reader
@@ -100,6 +101,7 @@ def build_chat(env: dict[str, str] | None = None):
 
 consultant = build_consultant()
 chat_agent = build_chat()
+web_search = build_web_search()  # composer "Tìm kiếm trên mạng"; None without an OpenRouter model
 log.warning("ChromaSwarm consultant: %s", getattr(consultant, "name", "rule-based"))
 DEPS = Deps(consultant=consultant, scrape=scrape_url, build=build, copywriter=build_copywriter(),
             brief_reader=build_brief_reader(), creative_director=build_director())
@@ -123,6 +125,7 @@ def to_message(snap: dict) -> dict:
         "tools": sorted(tools_for(p.step)),
         "clarity_score": p.pillars.clarity_score,
         "running": snap["question"] is None and not snap["finished"],
+        "web_search": web_search is not None,
     }
 
 
@@ -225,7 +228,8 @@ async def announce_page(session_id: str, snap: dict) -> None:
 @app.get("/health")
 def health() -> dict:
     return {"ok": True, "consultant": getattr(consultant, "name", "rule-based"),
-            "chat": getattr(chat_agent, "name", "rule-based"), "build": build is not None}
+            "chat": getattr(chat_agent, "name", "rule-based"), "build": build is not None,
+            "web_search": web_search is not None}
 
 
 # Every open Studio tab of a session, and one lock per session so an answer from the Studio
@@ -500,8 +504,9 @@ def design_summary(p) -> str:
     return summary
 
 
-async def chat(session_id: str, ws: WebSocket, text: str) -> None:
-    """Creative mode: one free message -> answer / ask / revise (see agents/chat.py)."""
+async def chat(session_id: str, ws: WebSocket, text: str, web: bool = False) -> None:
+    """Creative mode: one free message -> answer / ask / revise (see agents/chat.py).
+    With `web` (composer: “Tìm kiếm trên mạng”) it is a question answered from the web instead."""
     text = (text or "").strip()
     if not text:
         return
@@ -509,6 +514,9 @@ async def chat(session_id: str, ws: WebSocket, text: str) -> None:
     p = snap["pipeline"]
     if p.mode is BuildMode.CLONE:
         await ws.send_json({"type": "error", "message": "Clone mode dùng biểu mẫu link + mô tả; chat dành cho Creative mode."})
+        return
+    if web:
+        await web_chat(session_id, ws, p, snap["question"], text)
         return
     p = p.model_copy(deep=True)
     apply_to_state(p, WORKSPACES)
@@ -523,6 +531,28 @@ async def chat(session_id: str, ws: WebSocket, text: str) -> None:
     del history[:-40]
     if turn.intent in ("answer", "revise"):
         await resume(session_id, turn.answer)
+
+
+async def web_chat(session_id: str, ws: WebSocket, p, question: dict | None, text: str) -> None:
+    """A question answered from the web with its sources. Never resumes the graph: the pending
+    question, the gates and the plan stay exactly as they were (agents/web_search.py)."""
+    if web_search is None:
+        await ws.send_json({"type": "error", "message": "Tìm kiếm trên mạng cần một model qua OpenRouter trong backend/.env."})
+        return
+    history = CHATS[session_id]
+    history.append({"role": "user", "text": text})
+    await broadcast(session_id, {"type": "chat", "role": "user", "text": text, "web": True})
+    context = {"buoc": p.step.value, "cau_hoi_dang_cho": (question or {}).get("text"), "hoi_thoai_gan_day": history[-6:-1]}
+    try:
+        result = await asyncio.to_thread(web_search.answer, text, context)
+    except LLMError as e:
+        log.warning("web search failed: %s", e)
+        await ws.send_json({"type": "error", "message": "Chưa tìm kiếm trên mạng được lúc này."})
+        return
+    history.append({"role": "assistant", "text": result.reply})
+    del history[:-40]
+    await broadcast(session_id, {"type": "chat", "role": "assistant", "text": result.reply, "intent": "ask", "web": True,
+                                 "sources": [s.model_dump() for s in result.sources]})
 
 
 async def browser_choice(session_id: str, value: dict) -> None:
@@ -575,14 +605,14 @@ async def deliver_submission(session_id: str, ws: WebSocket, mid: str) -> None:
             snap = await runner.snapshot(session_id)
             if (snap.get('question') or {}).get('kind') == 'mode':
                 await resume(session_id, 'creative')
-            await chat(session_id, ws, str(payload.get('text') or ''))
+            await chat(session_id, ws, str(payload.get('text') or ''), web=payload.get('web') is True)
         elif kind == 'clone_source':
             snap = await runner.snapshot(session_id)
             if (snap.get('question') or {}).get('kind') == 'mode':
                 await resume(session_id, 'clone')
             await resume(session_id, payload.get('value'))
         elif kind == 'chat':
-            await chat(session_id, ws, str(payload.get('text') or ''))
+            await chat(session_id, ws, str(payload.get('text') or ''), web=payload.get('web') is True)
         elif kind == 'answer':
             await resume(session_id, payload.get('value'))
         else:
@@ -611,7 +641,7 @@ async def session_ws(ws: WebSocket, session_id: str) -> None:
                 if msg["type"] == "submission":
                     await deliver_submission(session_id, ws, str(msg.get("id", "")))
                 elif msg["type"] == "chat":
-                    await chat(session_id, ws, str(msg.get("text") or ""))
+                    await chat(session_id, ws, str(msg.get("text") or ""), web=msg.get("web") is True)
                 else:
                     await resume(session_id, msg.get("value"))
             except GateError as e:

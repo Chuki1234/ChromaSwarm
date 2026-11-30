@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Globe } from "lucide-react";
 import { BuildPanel } from "@/components/build-panel";
 import { useAttachments } from "@/components/attachments";
 import { ChatComposer } from "@/components/chat-composer";
+import type { WebSearchMode } from "@/components/chat-attachments";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -142,14 +144,17 @@ type Snapshot = {
   tools: string[];
   clarity_score: number;
   running: boolean;
+  web_search?: boolean; // the backend can search the web (an OpenRouter model is configured)
 };
+type Source = { title: string; url: string };
 
 type Status = "connecting" | "open" | "closed";
 /** The conversation as the user reads it, oldest first. Questions stay in place once answered. */
 type Item =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; web?: boolean }
   // live = a progress notice while Chroma works (no question waiting): shown inside that step's activity block.
-  | { kind: "assistant"; text: string; tone?: "error"; step?: string; live?: boolean; at?: number }
+  // sources = the pages a web search answer came from.
+  | { kind: "assistant"; text: string; tone?: "error"; step?: string; live?: boolean; at?: number; sources?: Source[] }
   | { kind: "question"; sig: string; q: Question; note: string | null }
   | { kind: "motion"; report: MotionReport }
   | { kind: "analysis"; text: string }
@@ -212,6 +217,8 @@ export function PipelineConsole() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [status, setStatus] = useState<Status>("connecting");
   const [busy, setBusy] = useState(false);
+  const [webSearch, setWebSearch] = useState(false); // composer mode: stays on until the user turns it off
+  const [searching, setSearching] = useState(false); // a web search answer is on its way
   const [items, setItems] = useState<Item[]>([]);
   const [activeSession, setActiveSession] = useState<string>();
   // Local until something is sent: the user can switch Creative <-> Clone freely on the empty screen.
@@ -319,7 +326,10 @@ export function PipelineConsole() {
         setItems((it) => it.some((x) => x.kind === "page" && x.text === msg.text) ? it
           : [...it, { kind: "page", text: msg.text, url: msg.url, status: msg.status }]);
       } else if (msg.type === "chat") {
-        setItems((it) => [...it, { kind: msg.role === "user" ? "user" : "assistant", text: msg.text }]);
+        const web = msg.web === true;
+        setItems((it) => [...it, msg.role === "user" ? { kind: "user", text: msg.text, web }
+          : { kind: "assistant", text: msg.text, sources: Array.isArray(msg.sources) ? msg.sources : undefined }]);
+        setSearching(msg.role === "user" && web);
         // user echo: the reply is on its way. Chroma's reply: done — an answer to a question ("Bento là gì?")
         // comes with no new state, so waiting for one would leave the composer locked.
         setBusy(msg.role === "user");
@@ -327,6 +337,7 @@ export function PipelineConsole() {
         window.dispatchEvent(new CustomEvent("chromaswarm-submission-ack", {detail: msg.id}));
       } else if (msg.type === "error") {
         setBusy(false);
+        setSearching(false);
         setItems((it) => [...it, { kind: "assistant", tone: "error", text: `${msg.message} Bạn gửi lại giúp mình nhé.` }]);
       }
     };
@@ -395,6 +406,12 @@ export function PipelineConsole() {
   // At handover a Clone takes plain text too: it is feedback to refine the page.
   const cloneRefine = cloneMode && question?.kind === "handover";
   const chatOpen = status === "open" && (cloneRefine || (!cloneMode && question?.kind !== "clone_source"));
+  // Web search belongs to Creative chat; Clone talks through its forms and refine feedback.
+  const searchAvailable = !!snap?.web_search;
+  const searchMode: WebSearchMode = {
+    on: webSearch && searchAvailable, available: searchAvailable, setOn: setWebSearch,
+    unavailableReason: snap?.web_search === false ? "Cần model OpenRouter trong backend/.env" : "Khởi động lại backend để bật",
+  };
 
   const persistAndSend = async (payload: Record<string, unknown>, consumeText = false) => {
     if (busy || assetTools.busy || status !== "open") return false;
@@ -414,10 +431,12 @@ export function PipelineConsole() {
   const submit = async (text: string) => {
     const t = text.trim();
     if (!t && !assetTools.pending) return;
+    // Web search: a question answered from the web; the pending pipeline question stays untouched.
+    const web = searchMode.on && !!t && !cloneRefine ? {web: true} : {};
     const payload = !t ? {type: "attachments"}
-      : question?.kind === "mode" ? {type: "creative_prompt", text: t}
+      : question?.kind === "mode" ? {type: "creative_prompt", text: t, ...web}
       : cloneRefine ? {type: "answer", value: {action: "refine", feedback: t}}
-      : {type: "chat", text: t};
+      : {type: "chat", text: t, ...web};
     if (await persistAndSend(payload, true)) {
       if (!t) setItems(it => [...it, {kind: "user", text: "Gửi file đính kèm"}]);
       else if (cloneRefine) setItems(it => [...it, {kind: "user", text: `Tinh chỉnh: ${t}`}]);
@@ -516,7 +535,7 @@ export function PipelineConsole() {
           {!empty && (
             <Button variant="ghost" type="button" onClick={toggleProgress} aria-pressed={progressOpen} aria-controls="progress-panel"
               data-swarm-id="toggle-progress" data-swarm-role="button"
-              className={`ml-auto flex h-10 min-w-0 items-center gap-2 rounded-lg border px-3 text-sm transition-colors duration-200 ${progressOpen ? "border-line-strong bg-surface text-fg" : "border-line text-fg-2 hover:bg-surface hover:text-fg"}`}>
+              className={`ml-auto flex h-10 min-w-0 shrink items-center gap-2 rounded-lg border px-3 text-sm transition-colors duration-200 ${progressOpen ? "border-line-strong bg-surface text-fg" : "border-line text-fg-2 hover:bg-surface hover:text-fg"}`}>
               {working ? <span className="dot-live size-2 shrink-0 rounded-full bg-accent" aria-hidden />
                 : <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden className="shrink-0"><path d="M3 4h10M3 8h7M3 12h4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>}
               <span className="hidden truncate sm:inline">{steps[stepIdx]?.label}</span>
@@ -531,14 +550,14 @@ export function PipelineConsole() {
             <div className="stack-cell">
               <div data-hidden={mode !== "creative"} aria-hidden={mode !== "creative"} className="flex flex-col gap-4">
                 <ChatComposer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={status !== "open" || mode !== "creative"}
-                  attachments={assetTools} busy={busy || assetTools.busy} big placeholder="Hỏi Chroma hoặc mô tả ý tưởng của bạn…" />
+                  attachments={assetTools} busy={busy || assetTools.busy} big placeholder="Hỏi Chroma hoặc mô tả ý tưởng của bạn…" search={searchMode} />
                 <p className="px-2 text-xs text-fg-3">Gợi ý — bấm để thử ngay:</p>
                 <ul className="grid gap-3 sm:grid-cols-2" aria-label="Gợi ý">
                   {EXAMPLES.map((e) => (
                     <li key={e.text}>
                       <Button variant="choice" type="button" tabIndex={mode === "creative" ? 0 : -1} disabled={busy || status !== "open"} onClick={() => submit(e.text)}
                         data-swarm-role="button"
-                        className="group flex h-full w-full flex-col gap-2 rounded-2xl border border-line bg-elevated p-4 text-left shadow-card transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-float disabled:opacity-50">
+                        className="group flex h-full w-full flex-col items-stretch gap-2 rounded-2xl border border-line bg-elevated p-4 text-left shadow-card transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-float disabled:opacity-50">
                         <span className="self-start rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent">{e.tag}</span>
                         <span className="text-sm leading-relaxed text-fg-2 group-hover:text-fg">{e.text}</span>
                       </Button>
@@ -572,13 +591,17 @@ export function PipelineConsole() {
                   }
                   const { it, i } = b;
                   return it.kind === "user" ? (
-                    <li key={i} className="msg-in max-w-[85%] self-end whitespace-pre-wrap rounded-3xl bg-surface px-5 py-3 leading-relaxed">
-                      {it.text}
+                    <li key={i} className="msg-in flex max-w-[85%] flex-col items-end gap-1.5 self-end">
+                      {it.web && <span className="flex items-center gap-1.5 px-2 text-xs text-fg-2">
+                        <Globe className="size-3.5" strokeWidth={1.8} aria-hidden />Tìm kiếm trên mạng
+                      </span>}
+                      <span className="whitespace-pre-wrap rounded-3xl bg-surface px-5 py-3 leading-relaxed">{it.text}</span>
                     </li>
                   ) : it.kind === "assistant" ? (
                     <Assistant key={i}>
                       <p className={`whitespace-pre-wrap leading-relaxed ${it.tone === "error" ? "text-danger" : "text-fg"}`}
                         role={it.tone === "error" ? "alert" : undefined}>{it.text}</p>
+                      {it.sources && <Sources sources={it.sources} />}
                     </Assistant>
                   ) : it.kind === "motion" ? (
                     <Assistant key={i}><MotionCard report={it.report} /></Assistant>
@@ -628,7 +651,8 @@ export function PipelineConsole() {
                 )}
                 {(busy || (working && !building)) && activeActivity < 0 && (
                   // Waiting for Chroma: a live line naming what it is on (a chatbot's "thinking…"), not bare dots.
-                  <ActivityBlock key={`wait-${step}`} active notes={[]} title={steps[stepIdx]?.label ?? "Suy nghĩ"} stepNo={null} />
+                  <ActivityBlock key={`wait-${searching ? "web" : step}`} active notes={[]} stepNo={null}
+                    title={searching ? "Tìm kiếm trên mạng" : steps[stepIdx]?.label ?? "Suy nghĩ"} />
                 )}
                 {status === "closed" && (
                   <Assistant>
@@ -641,6 +665,7 @@ export function PipelineConsole() {
             <div className="shrink-0 px-4 pb-4 pt-2">
               <div className="mx-auto w-full max-w-3xl">
                 <ChatComposer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy || assetTools.busy} attachments={assetTools}
+                  search={cloneMode ? undefined : searchMode}
                   placeholder={cloneRefine ? "Ghi góp ý để tinh chỉnh trang này (vd: tông tối hơn, khoảng cách gọn hơn)…"
                     : cloneMode ? "Clone mode: điền form trong hội thoại ở trên" : "Trả lời Chroma, hỏi lại (vd: “Bento là gì?”) hoặc đổi ý…"} />
                 <p className="mt-2 text-center text-xs text-fg-3">Chroma chỉ dựng sau khi bạn duyệt kế hoạch ở bước B7.</p>
@@ -701,7 +726,7 @@ function ActivityBlock({ title, stepNo, notes, active, until }: {
       <div className="flex min-w-0 flex-1 flex-col">
         <Button variant="ghost" type="button" aria-expanded={notes.length ? open : undefined} disabled={!notes.length} onClick={() => setManual(!open)}
           data-swarm-role="button" aria-live={active ? "polite" : undefined}
-          className="-mx-2 flex min-h-11 items-center gap-2 rounded-lg px-2 text-left text-sm transition-colors duration-200 enabled:hover:bg-surface disabled:cursor-default">
+          className="-mx-2 flex min-h-11 items-center justify-start gap-2 rounded-lg px-2 text-left text-sm transition-colors duration-200 enabled:hover:bg-surface disabled:cursor-default">
           <span className={`min-w-0 truncate ${active ? "shimmer font-medium" : "text-fg-2"}`}>
             {active ? `Đang ${lower}…` : stepNo ? `Bước ${stepNo} · ${title}` : title}
           </span>
@@ -862,6 +887,26 @@ function PageLink({ text, url }: { text: string; url: string }) {
   );
 }
 
+/** Where a web search answer came from: one chip per page (site name; the page title on hover). */
+function Sources({ sources }: { sources: Source[] }) {
+  const links = sources.filter((s) => /^https?:\/\//.test(s.url));
+  if (!links.length) return <p className="text-xs text-fg-3">Không có nguồn kèm theo câu trả lời này.</p>;
+  return (
+    <ul aria-label="Nguồn" className="flex flex-wrap gap-2">
+      {links.map((s) => (
+        <li key={s.url} className="min-w-0 max-w-full">
+          <a href={s.url} target="_blank" rel="noreferrer" title={s.title} data-swarm-role="link"
+            className="inline-flex min-h-9 max-w-64 items-center gap-1.5 rounded-full border border-line bg-elevated px-3 text-xs text-fg-2 transition-colors duration-200 hover:border-line-strong hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
+            <Globe className="size-3.5 shrink-0" strokeWidth={1.8} aria-hidden />
+            <span className="truncate">{hostOf(s.url)}</span>
+            <span className="sr-only">: {s.title}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Assistant({ children }: { children: React.ReactNode }) {
   return (
     <li className="msg-in flex gap-3">
@@ -986,7 +1031,7 @@ function HistorySidebar({ open, onClose, status, onRestart, onOpen, current, ses
                 <li key={s.id}>
                   <Button variant="ghost" type="button" onClick={() => onOpen(s.id)} data-swarm-id={`open-session-${s.id}`} data-swarm-role="button"
                     title={s.url ?? undefined}
-                    className="h-auto w-full flex-col items-start justify-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-surface">
+                    className="h-auto w-full flex-col items-stretch justify-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-surface">
                     <span className="truncate text-sm">{s.title || hostOf(s.url) || s.id}</span>
                     <span className="truncate text-xs text-fg-3">
                       {STATUS[s.status] ?? s.status}{s.fidelity != null && ` · giống ${Math.round(s.fidelity)}%`} · {ago(s.updated_at)}

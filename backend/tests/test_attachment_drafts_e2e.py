@@ -32,10 +32,10 @@ def hover_remove(page, name):
 
 
 def check_attachment_menu(page):
-    trigger = page.get_by_role('button', name='Đính kèm file', exact=True)
+    trigger = page.get_by_role('button', name='Thêm file và công cụ', exact=True)
     trigger.focus()
     trigger.press('Enter')
-    menu = page.get_by_role('menu', name='Đính kèm file')
+    menu = page.get_by_role('menu', name='Thêm file và công cụ')
     expect(menu).to_be_visible()
     expect(menu.get_by_role('menuitem')).to_have_count(3)
     expect(menu.get_by_role('menuitem', name='Thêm ảnh hoặc logo', exact=False)).to_be_focused()
@@ -47,17 +47,17 @@ def check_attachment_menu(page):
 
 
 def choose_from_menu(page, action, fixture, extension):
-    page.get_by_role('button', name='Đính kèm file', exact=True).click()
+    page.get_by_role('button', name='Thêm file và công cụ', exact=True).click()
     with page.expect_file_chooser() as chosen:
         page.get_by_role('menuitem', name=action, exact=False).click()
     assert chosen.value.is_multiple()
     assert extension in chosen.value.element.get_attribute('accept')
     chosen.value.set_files(fixture)
-    expect(page.get_by_role('menu', name='Đính kèm file')).to_have_count(0)
+    expect(page.get_by_role('menu', name='Thêm file và công cụ')).to_have_count(0)
 
 
 def screenshot_composer_menu(page, filename):
-    menu = page.get_by_role('menu', name='Đính kèm file')
+    menu = page.get_by_role('menu', name='Thêm file và công cụ')
     expect(menu).to_be_visible()
     expect(menu).to_have_css('opacity', '1')
     # Radix hides content outside its modal menu from the accessibility tree while open.
@@ -141,7 +141,7 @@ def test_browser_draft_reload_and_retry_without_duplicates(tmp_path, monkeypatch
         context.route('http://localhost:8100/**', http)
         context.route_web_socket('ws://localhost:8100/ws/session/**', websocket)
         page.goto('http://localhost:3000/')
-        expect(page.get_by_role('button', name='Đính kèm file', exact=True)).to_be_enabled()
+        expect(page.get_by_role('button', name='Thêm file và công cụ', exact=True)).to_be_enabled()
         for width in [320, 768, 1024, 1440]:
             page.set_viewport_size({'width':width, 'height':1100})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -151,12 +151,12 @@ def test_browser_draft_reload_and_retry_without_duplicates(tmp_path, monkeypatch
         sid = sockets[-1].url.rsplit('/', 1)[-1]
         state = main.to_message(client.portal.call(main.runner.snapshot, sid))
         sockets[-1].send(json.dumps({**state, 'running': True}))
-        expect(page.get_by_role('button', name='Đính kèm file', exact=True)).to_be_disabled()
+        expect(page.get_by_role('button', name='Thêm file và công cụ', exact=True)).to_be_disabled()
         hover_remove(page, 'discard-creative.txt').click()
         expect(page.get_by_role('link', name='discard-creative.txt')).to_have_count(0)
         sockets[-1].send(json.dumps(state))
         page.reload()
-        expect(page.get_by_role('button', name='Đính kèm file', exact=True)).to_be_enabled()
+        expect(page.get_by_role('button', name='Thêm file và công cụ', exact=True)).to_be_enabled()
         expect(page.get_by_role('link', name='discard-creative.txt')).to_have_count(0)
         choose_from_menu(page, 'Thêm ảnh hoặc logo', {'name':'demo-logo.svg','mimeType':'image/svg+xml','buffer':SVG}, '.svg')
         expect(page.get_by_text('bản nháp trên máy', exact=False).first).to_be_visible()
@@ -189,18 +189,18 @@ def test_browser_draft_reload_and_retry_without_duplicates(tmp_path, monkeypatch
         # Keyboard users reveal the same control without needing a mouse.
         remove_logo.focus()
         expect(remove_logo).to_have_css('opacity', '1')
-        page.get_by_role('button', name='Đính kèm file', exact=True).focus()
+        page.get_by_role('button', name='Thêm file và công cụ', exact=True).focus()
         expect(remove_logo).to_have_css('opacity', '0')
         page.get_by_role('img', name='Xem trước demo-logo.svg').hover()
         expect(remove_logo).to_have_css('opacity', '1')
         hover_remove(page, 'demo-logo.svg')
         page.screenshot(path=str(tmp_path / 'attachment-hover.png'))
-        page.get_by_role('button', name='Đính kèm file', exact=True).click()
+        page.get_by_role('button', name='Thêm file và công cụ', exact=True).click()
         screenshot_composer_menu(page, tmp_path / 'composer-menu-creative.png')
         page.keyboard.press('Escape')
         page.get_by_role('radio', name='Clone · từ trang có sẵn').click()
         check_attachment_menu(page)
-        page.get_by_role('button', name='Đính kèm file', exact=True).click()
+        page.get_by_role('button', name='Thêm file và công cụ', exact=True).click()
         screenshot_composer_menu(page, tmp_path / 'composer-menu-clone.png')
         page.keyboard.press('Escape')
         choose_from_menu(page, 'Thêm video', {'name':'discard-video.mp4','mimeType':'video/mp4','buffer':MP4}, '.mp4')
@@ -259,7 +259,7 @@ def test_browser_draft_reload_and_retry_without_duplicates(tmp_path, monkeypatch
             expect(page.get_by_role('link', name=name)).to_have_count(0)
         assert not repo.list(sid) and not repo.blobs
         page.reload()
-        expect(page.get_by_role('button', name='Đính kèm file', exact=True)).to_be_enabled()
+        expect(page.get_by_role('button', name='Thêm file và công cụ', exact=True)).to_be_enabled()
         expect(page.get_by_role('list', name='Các file đã đính kèm')).to_have_count(0)
         assert not list(tmp_path.rglob('attachments.json')) and not list(tmp_path.rglob('uploads'))
         assert not errors
@@ -293,14 +293,14 @@ def test_browser_draft_reload_and_retry_without_duplicates(tmp_path, monkeypatch
         touch.route_web_socket('ws://localhost:8100/ws/session/**', websocket)
         phone = touch.new_page()
         phone.goto('http://localhost:3000/')
-        expect(phone.get_by_role('button', name='Đính kèm file', exact=True)).to_be_enabled()
+        expect(phone.get_by_role('button', name='Thêm file và công cụ', exact=True)).to_be_enabled()
         choose_from_menu(phone, 'Thêm tài liệu', {'name':'touch-draft.txt','mimeType':'text/plain','buffer':b'Touch deletion fixture.'}, '.txt')
         touch_remove = phone.get_by_role('button', name='Xóa file touch-draft.txt', exact=True)
         expect(touch_remove).to_have_css('opacity', '1')
         touch_remove.tap()
         expect(phone.get_by_role('link', name='touch-draft.txt')).to_have_count(0)
-        phone.get_by_role('button', name='Đính kèm file', exact=True).tap()
-        box = phone.get_by_role('menu', name='Đính kèm file').bounding_box()
+        phone.get_by_role('button', name='Thêm file và công cụ', exact=True).tap()
+        box = phone.get_by_role('menu', name='Thêm file và công cụ').bounding_box()
         assert box and box['x'] >= 0 and box['x'] + box['width'] <= 375
         screenshot_composer_menu(phone, tmp_path / 'composer-menu-mobile.png')
         browser.close()

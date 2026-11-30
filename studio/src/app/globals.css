@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* Studio is light only. shadcn components carry `dark:` classes; tie them to a `.dark` class that is
+   never set, so a dark operating system no longer greys out fields, selects and outline buttons. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /* ChromaSwarm Studio tokens — light, warm and quiet (one brand colour, one neutral scale, OKLCH).
    Neutrals carry a hint of warm hue 85 so the page reads as paper, not as a cold app. */
 :root {

@@ -278,8 +278,9 @@ def test_storage_failure_never_falls_back_to_disk(client, tmp_path, monkeypatch)
 def test_submission_dispatches_once_when_receipt_is_retried(client, monkeypatch):
     from chromaswarm import main
     calls = []
-    async def fake_chat(sid, ws, text):
+    async def fake_chat(sid, ws, text, web=False):
         calls.append(text)
+        assert web is False  # a plain chat submission is never a web search
         await ws.send_json({'type': 'chat', 'role': 'assistant', 'text': 'Đã nhận'})
     monkeypatch.setattr(main, 'chat', fake_chat)
     base, mid = '/sessions/dispatch', uuid.uuid4().hex

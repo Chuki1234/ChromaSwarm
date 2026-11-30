@@ -75,10 +75,10 @@ function Choice({ q, busy, onAnswer, hideFreeText = false }: { q: Question; busy
             onClick={() => onAnswer({ value: o.value, label: o.label })}
             className="group flex-col items-start gap-1 p-4 hover:-translate-y-0.5 active:scale-[0.98]"
           >
-            <span className="flex items-center gap-2 text-sm font-medium">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
               {o.label}
               {q.recommended === o.value && (
-                <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                <span className="whitespace-nowrap rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
                   Nên làm trước
                 </span>
               )}
@@ -314,10 +314,10 @@ function Handover({ q, state, busy, onAnswer }: { q: Question; state: PipelineSt
               <Button variant="choice" key={o.value} type="button" disabled={busy} data-swarm-id={`next-page-${o.value}`} data-swarm-role="button"
                 onClick={() => onAnswer({ value: { action: "next", page: o.value }, label: `Dựng trang: ${o.label}` })}
                 className="flex-col items-start gap-1 p-4 active:scale-[0.98]">
-                <span className="flex items-center gap-2 text-sm font-medium">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
                   {o.label}
                   {q.recommended === o.value && (
-                    <span className="rounded-sm bg-accent px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-accent-fg">Nên làm tiếp</span>
+                    <span className="whitespace-nowrap rounded-sm bg-accent px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-accent-fg">Nên làm tiếp</span>
                   )}
                 </span>
                 {o.hint && <span className="text-xs text-fg-3">{o.hint}</span>}
