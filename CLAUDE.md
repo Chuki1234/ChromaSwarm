@@ -51,6 +51,11 @@ pages one page at a time. Full spec: `docs/00_HANDOFF_CLAUDE.md` and
 
 ## Commands
 
+Model benchmark (`chromaswarm/bench/`, docs/08_MODEL_BENCHMARK.md): each model writes the page itself from the
+same brief (screenshot tiles + the reference's DESIGN.md, read once rule-based and cached); scored by the Clone
+build's own measures (conformance = main score, pixel, fidelity, Master QA), never by a model. `fake` = grey
+blocks at the measured heights: free dry run and the floor. `--max-cost` caps the OpenRouter spend.
+
 Shared Creative/Clone attachments: `chromaswarm/attachments.py` + HTTP endpoints
 in `main.py`, Studio `components/attachments.tsx` (the `useAttachments` hook: drafts,
 upload, retry, removal) shown by the shared `chat-composer.tsx` + `chat-attachments.tsx`
@@ -70,6 +75,7 @@ See `docs/06_ATTACHMENTS.md` for limits, storage and PDF/vision limitations.
 ```bash
 cd backend && uv run pytest -q   # offline; needs `uv run playwright install chromium` once
 cd backend && uv run python -m chromaswarm.clone.suite [--build] [--only a,b] [--update]   # Clone regression suite (live sites)
+cd backend && uv run python -m chromaswarm.bench --sites linear,kyoto-demo,paulgraham --runs 2 [--models sonnet,qwen-max,qwen-flash,fake]   # model benchmark (paid, OpenRouter)
 CHROMASWARM_E2E=1 uv run pytest -q tests/test_build.py   # + real npm/next dev/Chromium build (~35s)
 cp backend/.env.example backend/.env   # then set the LLM key, or empty the model for rule-based
 cd backend && uv run uvicorn chromaswarm.main:app --port 8100 --reload
