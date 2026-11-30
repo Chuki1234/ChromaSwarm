@@ -1,0 +1,273 @@
+{
+ "total_s": 214.7,
+ "steps": [
+  [
+   "B2",
+   0.0
+  ],
+  [
+   "B3",
+   0.0
+  ],
+  [
+   "B4",
+   0.0
+  ],
+  [
+   "B5",
+   0.0
+  ],
+  [
+   "B6",
+   0.0
+  ],
+  [
+   "B7",
+   0.0
+  ],
+  [
+   "B8",
+   0.0
+  ],
+  [
+   "B9",
+   0.0
+  ],
+  [
+   "B10",
+   54.2
+  ],
+  [
+   "B11",
+   82.0
+  ],
+  [
+   "B8",
+   109.8
+  ],
+  [
+   "B9",
+   109.8
+  ],
+  [
+   "B10",
+   157.7
+  ],
+  [
+   "B11",
+   185.4
+  ],
+  [
+   "B12",
+   214.7
+  ]
+ ],
+ "step": "B12",
+ "qa_passed": true,
+ "qa_failures": [],
+ "sections": [
+  "site-header",
+  "hero",
+  "collection",
+  "proof-strip",
+  "feature-story",
+  "faq",
+  "closing-cta",
+  "site-footer"
+ ],
+ "url": "http://localhost:3001",
+ "calls": [
+  {
+   "step": "B1",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 656,
+   "user_chars": 137,
+   "images": 0,
+   "max_tokens": 1500
+  },
+  {
+   "step": "B2",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 3967,
+   "user_chars": 131,
+   "images": 0,
+   "max_tokens": 2500
+  },
+  {
+   "step": "B3",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 776,
+   "user_chars": 61,
+   "images": 0,
+   "max_tokens": 1500
+  },
+  {
+   "step": "B3",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 758,
+   "user_chars": 114,
+   "images": 0,
+   "max_tokens": 1500
+  },
+  {
+   "step": "B5",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 519,
+   "user_chars": 592,
+   "images": 0,
+   "max_tokens": 1500
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 3409,
+   "user_chars": 1818,
+   "images": 0,
+   "max_tokens": 3000
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 3409,
+   "user_chars": 1861,
+   "images": 0,
+   "max_tokens": 3000
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 865,
+   "user_chars": 216,
+   "images": 0,
+   "max_tokens": 400
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1157,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1156,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1158,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1156,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1151,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1132,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1107,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1133,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1157,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1156,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1158,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1156,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1151,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1132,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1107,
+   "images": 2,
+   "max_tokens": 700
+  },
+  {
+   "step": "B9",
+   "model": "qwen/qwen3.8-flash",
+   "system_chars": 1115,
+   "user_chars": 1133,
+   "images": 2,
+   "max_tokens": 700
+  }
+ ]
+}
