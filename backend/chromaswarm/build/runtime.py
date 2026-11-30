@@ -20,6 +20,7 @@ from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel
 
 from chromaswarm.agents.planner import Section
+from chromaswarm.attachments import AttachmentStore
 from chromaswarm.design.dept import TokenChange, TokenFile, fix_contrast, repair
 from chromaswarm.developer.content import PageCopy, copy_for
 from chromaswarm.developer.nextjs import (WorkspaceFile, content_file, heal_file, images_file, match_file, motion_file,
@@ -206,6 +207,10 @@ class LocalBuildRuntime:
             for f in sorted(uploads.iterdir()):
                 if f.is_file():
                     s.workspace.copy_file(Step.B9_DEVELOP, f, f"public/images/{f.name}")
+        attached = AttachmentStore(self.root, session)
+        for asset in attached.list():
+            data = await asyncio.to_thread(attached.data, asset)
+            s.workspace.write_bytes(Step.B9_DEVELOP, data, f"public/media/{asset.filename}")
         for f in scaffold(project, spec, [] if s.wireframe else photos):
             if f.path in CREATE_ONLY and (s.workspace.root / f.path).exists():
                 continue

@@ -43,6 +43,8 @@ class PageCopy(BaseModel):
     footer_line: str
     tabs: list[tuple[str, str]]
     images: list[str] = []  # Clone mode, owned site: the reference's own photos (used before tonal placeholders)
+    logo: str | None = None
+    videos: list[str] = []
     quotes: list[tuple[str, str]] = []  # (quote, who) — sample testimonials, clearly marked as samples
     usp: list[str] = []  # brand promises (brief), shown in the usp strip
     quiz_options: list[str] = []  # choices of the interactive picker (brief), e.g. skin types
@@ -294,7 +296,7 @@ def build_copy(state: PipelineState) -> PageCopy:
         copy = copy.model_copy(update={**en, "lang": lang, "nav_links": nav_links(state, en["nav"])})
     clone = state.clone
     if state.selected_page == "clone" and clone and clone.owned and clone.content:
-        return owned_clone_copy(copy, clone.content)
+        return with_attachment_media(owned_clone_copy(copy, clone.content), state.attachments)
     # No photos of their own: free-license stock photos picked by topic (§1.3, never grey boxes) — Creative only.
     # A Clone never adds pictures the reference did not have: its picture slots stay exact-size skeletons
     # (the Art placeholder) until the user brings their own (B4 uploads).
@@ -308,7 +310,20 @@ def build_copy(state: PipelineState) -> PageCopy:
         # first are clear placeholders (never the reference's text, never a name guessed from the prompt).
         copy = copy.model_copy(update=CLONE_PLACEHOLDERS if lang == "vi" else CLONE_PLACEHOLDERS_EN)
         copy = user_clone_content(copy, clone.user_texts, clone.user_images)
-    return copy
+    return with_attachment_media(copy, state.attachments)
+
+
+def with_attachment_media(copy: PageCopy, attachments: list[dict]) -> PageCopy:
+    media = {kind: [f"/media/{a['filename']}" for a in attachments if a.get("kind") == kind]
+             for kind in ("image", "logo", "video")}
+    update = {}
+    if media["image"]:
+        update["images"] = media["image"]
+    if media["logo"]:
+        update["logo"] = media["logo"][0]
+    if media["video"]:
+        update["videos"] = media["video"]
+    return copy.model_copy(update=update)
 
 
 def apply_brief(copy: PageCopy, brief: dict, scope: str) -> PageCopy:

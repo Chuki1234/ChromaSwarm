@@ -139,7 +139,10 @@ async def critique(page: Page, chat: JSONChat | None = None, context: str = "") 
     try:
         images = await screenshots(page)
         user = "Review this page." + (f" Context: {context}" if context else "")
-        raw = await asyncio.to_thread(chat.complete_json, SYSTEM, user, images)
+        from chromaswarm.agents.knowledge import context as knowledge_context
+        # Clone acceptance has its own reference-based evaluator; this knowledge applies to Creative.
+        system = SYSTEM + ("\n\n" + knowledge_context("critic") if "Approved Creative direction:" in context else "")
+        raw = await asyncio.to_thread(chat.complete_json, system, user, images)
         return parse_critique(raw, getattr(chat, "model", "?"))
     except Exception as e:  # never stop a build because the critic failed
         log.warning("design critic failed: %s", e)

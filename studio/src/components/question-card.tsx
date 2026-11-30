@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PipelineState } from "@/components/pipeline-console";
 import { loadDraft, saveDraft } from "@/components/clone-history";
 
@@ -17,12 +17,15 @@ export type Question = {
 };
 export type Answer = { value: unknown; label: string };
 
+import { type AttachmentTools } from "@/components/attachments";
+
 type Props = {
   question: Question;
   notice: string | null;
   state: PipelineState;
   busy: boolean;
   onAnswer: (a: Answer) => void;
+  attachments?: AttachmentTools;
   chatMode?: boolean; // Creative mode: free text goes through the chat bar instead of per-card inputs
 };
 
@@ -38,7 +41,7 @@ const PLACEHOLDERS: Record<string, string> = {
   scope: "Ví dụ: Người 30–45 tuổi, xem trên điện thoại; muốn họ bấm “Đặt lịch xem showroom”",
 };
 
-export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatMode = false }: Props) {
+export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatMode = false, attachments }: Props) {
   return (
     <div className="flex flex-col gap-6" data-swarm-section="question">
       {(notice || q.note) && (
@@ -50,7 +53,7 @@ export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatM
       {q.kind === "clone_source" && <CloneSource busy={busy} onAnswer={onAnswer} />}
       {q.kind === "recommend_url" && <RecommendUrl busy={busy} onAnswer={onAnswer} />}
       {q.kind === "assets" && <Assets busy={busy} onAnswer={onAnswer} />}
-      {q.kind === "clone_content" && <CloneContent q={q} busy={busy} onAnswer={onAnswer} />}
+      {q.kind === "clone_content" && <CloneContent q={q} busy={busy} onAnswer={onAnswer} attachments={attachments} />}
       {q.kind === "approval" && <Approval state={state} busy={busy} onAnswer={onAnswer} />}
       {q.kind === "handover" && <Handover q={q} state={state} busy={busy} onAnswer={onAnswer} />}
     </div>
@@ -181,78 +184,20 @@ const TEXT_FIELDS: { key: string; label: string; rows?: number; placeholder: str
   { key: "email", label: "Email liên hệ", placeholder: "ban@email.com" },
 ];
 
-/** Downscale a photo to at most 2000px on its long side (JPEG), so the answer stays small. */
-function toDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const k = Math.min(1, 2000 / Math.max(img.width, img.height));
-      const c = document.createElement("canvas");
-      c.width = Math.round(img.width * k);
-      c.height = Math.round(img.height * k);
-      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url);
-      resolve(c.toDataURL("image/jpeg", 0.85));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not an image")); };
-    img.src = url;
-  });
-}
-
 /** Clone, B4 (picture/text-led reference): the warning, then the user's own similar photos by slot and words. */
-function CloneContent({ q, busy, onAnswer }: { q: Question; busy: boolean; onAnswer: Props["onAnswer"] }) {
-  const [images, setImages] = useState<Record<string, string[]>>({});
+function CloneContent({ q, busy, onAnswer, attachments }: { q: Question; busy: boolean; onAnswer: Props["onAnswer"]; attachments?: AttachmentTools }) {
   const [texts, setTexts] = useState<Record<string, string>>({});
-  const maxOf = (hint: string) => parseInt(hint, 10) || 1;
-  const add = async (slot: string, files: FileList | null, max: number) => {
-    if (!files) return;
-    const urls = await Promise.all([...files].slice(0, max).map((f) => toDataUrl(f).catch(() => "")));
-    setImages((m) => ({ ...m, [slot]: [...(m[slot] ?? []), ...urls.filter(Boolean)].slice(0, max) }));
-  };
-  const count = Object.values(images).reduce((n, l) => n + l.length, 0);
+  const count = attachments?.files.filter(f => f.kind === "image").length ?? 0;
   const filled = Object.values(texts).filter((v) => v.trim()).length;
   const submit = () => {
-    const list = q.options.flatMap((o) => (images[o.value] ?? []).map((data) => ({ slot: o.value, data })));
-    onAnswer({ value: { images: list, texts }, label: `${count} ảnh, ${filled} mục nội dung của tôi` });
+    onAnswer({ value: { images: [], texts }, label: `${count} ảnh, ${filled} mục nội dung của tôi` });
   };
   return (
     <div className="flex flex-col gap-6" data-swarm-section="clone-content">
       <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">Ảnh của bạn, theo từng chỗ trên trang</h3>
-        {q.options.map((o) => {
-          const max = maxOf(o.hint ?? "1");
-          const got = images[o.value] ?? [];
-          return (
-            <div key={o.value} className="flex flex-col gap-2 rounded-xl border border-line p-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <span className="font-medium">{o.label}</span>
-                <span className="text-xs text-fg-3">{o.hint} · đã chọn {got.length}/{max}</span>
-              </div>
-              {got.length > 0 && (
-                <ul className="flex flex-wrap gap-2" aria-label={`Ảnh đã chọn cho ${o.label}`}>
-                  {got.map((src, i) => (
-                    <li key={i} className="relative">
-                      {/* eslint-disable-next-line @next/next/no-img-element -- a local preview of the chosen file */}
-                      <img src={src} alt={`Ảnh ${i + 1}`} className="size-16 rounded-lg border border-line object-cover" />
-                      <button type="button" aria-label={`Bỏ ảnh ${i + 1}`} disabled={busy}
-                        onClick={() => setImages((m) => ({ ...m, [o.value]: got.filter((_, j) => j !== i) }))}
-                        className="absolute -right-2 -top-2 grid size-6 place-items-center rounded-full border border-line bg-elevated text-xs">×</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {got.length < max && (
-                <label className="self-start">
-                  <span className={`${secondaryBtn} inline-flex cursor-pointer items-center`}>Chọn ảnh</span>
-                  <input type="file" accept="image/*" multiple className="sr-only" disabled={busy}
-                    data-swarm-id={`clone-images-${o.value}`} data-swarm-role="input"
-                    onChange={(e) => { add(o.value, e.target.files, max - got.length); e.target.value = ""; }} />
-                </label>
-              )}
-            </div>
-          );
-        })}
+        <h3 className="text-sm font-medium">Ảnh của bạn</h3>
+        <p className="text-sm text-fg-2">Chọn ảnh bằng nút Đính kèm file ở cuối hội thoại. Ảnh được giữ trong bản nháp; khi bấm Dùng ảnh và nội dung này mới gửi lên.</p>
+        <ul className="text-sm text-fg-3">{q.options.map(o => <li key={o.value}>{o.label}: {o.hint}</li>)}</ul>
       </div>
       <div className="flex flex-col gap-3">
         <h3 className="text-sm font-medium">Nội dung của bạn</h3>
@@ -459,7 +404,7 @@ function LinkPreview({ url }: { url: string }) {
 
 /** Clone mode, B1: just the link. Copying the page's own words and photos is an opt-in
  *  behind a small link (moving one's own site), never a question asked of everyone. */
-export function CloneSource({ busy, onAnswer }: { busy: boolean; onAnswer: Props["onAnswer"] }) {
+export function CloneSource({ busy, onAnswer, children }: { busy: boolean; onAnswer: Props["onAnswer"]; children?: ReactNode }) {
   const [url, setUrl] = useState("");
   const [owned, setOwned] = useState(false);
   const [showOwned, setShowOwned] = useState(false);
@@ -476,7 +421,6 @@ export function CloneSource({ busy, onAnswer }: { busy: boolean; onAnswer: Props
       onSubmit={(e) => {
         e.preventDefault();
         onAnswer({ value: { url: url.trim(), owned }, label: `${url.trim()}${owned ? " (trang của tôi)" : ""}` });
-        saveDraft("", false);
       }}
     >
       <label className="flex flex-col gap-2 text-sm">
@@ -485,6 +429,7 @@ export function CloneSource({ busy, onAnswer }: { busy: boolean; onAnswer: Props
           className={`${input} h-12 py-0`} data-swarm-id="clone-url" data-swarm-role="input" />
       </label>
       <LinkPreview url={url} />
+      {children}
       <p className="text-sm text-fg-2">
         Chroma dựng lại giao diện của trang mẫu — bố cục, màu, kiểu chữ, khoảng cách — thành một template.
         Chữ và hình ảnh của trang mẫu không được chép (bản quyền thuộc chủ trang); bạn dán nội dung của mình vào.

@@ -44,12 +44,15 @@ class Workspace:
 
     def copy_file(self, step: Step, source: Path, path: str) -> Path:
         """Copy a binary file (the user's own photo) into the workspace, same gate as a written file."""
+        return self.write_bytes(step, source.read_bytes(), path)
+
+    def write_bytes(self, step: Step, data: bytes, path: str) -> Path:
+        """Materialize cloud bytes only in the derived app, with the normal build gate."""
         self._check(step, "write_workspace_file")
         target = (self.root / path).resolve()
         if self.root.resolve() not in target.parents:
             raise GateError(f"refusing to write outside the workspace: {path}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        data = source.read_bytes()
         if not target.exists() or target.read_bytes() != data:
             target.write_bytes(data)
         return target

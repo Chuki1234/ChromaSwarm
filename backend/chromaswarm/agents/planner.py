@@ -151,21 +151,52 @@ CLONE_PAGE = "clone"  # sitemap slug of the page rebuilt from the Clone-mode ref
 
 
 def page_sections(state: PipelineState) -> list[Section]:
+    sections = base_page_sections(state)
+    d = state.creative_direction
+    if state.mode == "clone" or not d or d.get("page") != state.selected_page:
+        return sections
+    by_id = {s.id: s for s in sections}
+    decisions = d.get("sections", [])
+    if len(decisions) != len(sections) or {s.get("id") for s in decisions} != set(by_id):
+        return sections
+    result = []
+    for choice in decisions:
+        s = by_id[choice["id"]].model_copy(deep=True)
+        s.structure = choice["structure"]
+        s.content += f" — Vai trò: {choice['purpose']}"
+        if choice.get("surface") in ("base", "alt"):
+            s.surface = "alt" if choice["surface"] == "alt" else None
+        if choice.get("motion") == "none":
+            s.effect = None
+        result.append(s)
+    return result
+
+
+def base_page_sections(state: PipelineState) -> list[Section]:
     """Sections of the page being built: read from the reference in Clone mode, from the user's brief
     when it listed the sections of this page, blueprints otherwise."""
     if state.selected_page == CLONE_PAGE and state.clone and state.clone.sections:
         # Sections the CloneSpec marks `skip` (the user's choice at B7) are not built (clone/spec.py).
         skipped = {k.split(":", 1)[1] for k, v in ((state.clone.spec or {}).get("overrides") or {}).items()
                    if k.startswith("section:") and v == "skip"}
-        return [Section.model_validate(s) for s in state.clone.sections if s["id"] not in skipped]
+        return with_uploaded_videos([Section.model_validate(s) for s in state.clone.sections if s["id"] not in skipped], state)
     theme = Theme(state.pillars.theme) if state.pillars.theme else None
     surface = Surface(state.pillars.surface) if state.pillars.surface in {x.value for x in Surface} else None
     brief = state.brief or {}
     first_page = not state.page_routes or state.page_routes.get(state.selected_page or "") == "/"
     listed = len([b for b in brief.get("sections") or [] if b.get("kind") != "hero"]) >= 3  # brief.MIN_LISTED_SECTIONS
     if listed and first_page and state.selected_page in ("landing", "home"):
-        return sections_from_brief(brief, Layout(state.pillars.layout), theme, surface)
-    return sections_for(state.selected_page or "", Layout(state.pillars.layout), theme, surface)
+        return with_uploaded_videos(sections_from_brief(brief, Layout(state.pillars.layout), theme, surface), state)
+    return with_uploaded_videos(sections_for(state.selected_page or "", Layout(state.pillars.layout), theme, surface), state)
+
+
+def with_uploaded_videos(sections: list[Section], state: PipelineState) -> list[Section]:
+    if not any(a.get("kind") == "video" for a in state.attachments):
+        return sections
+    at = next((i for i, s in enumerate(sections) if s.id in ("closing-cta", "site-footer")), len(sections))
+    video = Section(id="uploaded-videos", name="Video của bạn", structure="uploaded-videos",
+                    content="Video người dùng cung cấp; có nút phát, âm lượng và tua; không tự phát.")
+    return sections[:at] + [video] + sections[at:]
 
 
 # A brief's section kinds (agents/brief.SECTION_KINDS) -> buildable sections, with their controls.
@@ -321,9 +352,13 @@ def render_product_md(state: PipelineState, project_name: str, seed_note: str | 
     ]
     if state.assets:
         lines += [f"- {a.kind}: {a.path_or_text}" + (f" ({a.note})" if a.note else "") for a in state.assets]
-    else:
+    elif not any(a.get("kind") == "image" for a in state.attachments):
         lines.append("- Chưa có ảnh sản phẩm: dùng ảnh chất lượng cao đúng chủ đề (Unsplash/Pexels hoặc tạo ảnh), "
                      "không để khung xám trống.")
+    if state.attachments:
+        lines += ["", "**File đã tải lên:**", *[f"- {a['name']} · {a['kind']} · {a['size']} bytes" for a in state.attachments],
+                  "- Ảnh được dùng trước ảnh mẫu; logo dùng ở header/footer; video có phần phát riêng. "
+                  "Tệp văn bản cung cấp nội dung tham khảo; PDF được lưu kèm, chưa tự trích nội dung."]
     clone = state.clone if state.selected_page == CLONE_PAGE else None
     for r in state.references:
         if clone and r.url == clone.url:
@@ -397,4 +432,12 @@ def render_plan_md(state: PipelineState, spec: DesignSpec) -> str:
         "- [ ] Không vi phạm 10 điều cấm (DESIGN.md §7)",
         "",
     ]
+    if state.mode != "clone" and (d := state.creative_direction) and d.get("page") == state.selected_page:
+        lines += ["", "## 4. Lý do thiết kế và kiểm chứng theo brief", "",
+                  f"- Nguồn: {d['source']} · knowledge `{d['knowledge']['digest']}`.",
+                  *[f"- **{k}**: {d[k]}" for k in ("concept", "hierarchy", "typography", "color")],
+                  *[f"- **{s['id']}**: {s['purpose']} — {s['reason']}" for s in d["sections"]],
+                  "", f"- [ ] Mobile: {d['responsive']}", f"- [ ] Tương tác: {d['interaction']}",
+                  f"- [ ] Ảnh/tài nguyên: {d['imagery']}",
+                  "- [ ] B11 đối chiếu ảnh render với hướng đã duyệt; điểm QA và điểm thẩm mỹ được báo riêng.", ""]
     return "\n".join(lines)

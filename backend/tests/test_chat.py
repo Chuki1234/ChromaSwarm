@@ -62,7 +62,8 @@ def test_llm_chat_answers_questions_and_falls_back_on_errors():
                              LLMError("down")]))
     t = chat.respond("B3", THEME, {}, "", [], "Bento là gì vậy?")
     assert t.intent == "ask" and "Bento" in t.reply
-    assert "CHƯƠNG 3" in chat.kb and "CHƯƠNG 5" not in chat.kb  # standards ch.1-3 in context
+    assert "CHƯƠNG 3" in chat.kb and "CHƯƠNG 7" in chat.kb  # role-specific knowledge, including UI copy
+    assert "CREATIVE_DESIGN_WORKFLOW.md" in chat.kb and "PRACTICAL_UI_NOTES.md" in chat.kb
     t = chat.respond("B3", THEME, {}, "", [], "thân thiện ấm áp")  # provider down: rules take over
     assert t.intent == "answer" and t.answer == "thân thiện ấm áp"  # B3's interpret() maps it to warm-organic
 

@@ -2,7 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BuildPanel } from "@/components/build-panel";
-import { loadThread, savedThread, saveThread, STATUS, useCloneSessions, type Saved } from "@/components/clone-history";
+import { AttachmentPicker, useAttachments, type AttachmentTools } from "@/components/attachments";
+import { loadThread, savedThread, saveThread, STATUS, useCloneSessions, type Saved, saveDraft as saveCloneDraft } from "@/components/clone-history";
 import { CloneSource, QuestionCard, type Answer, type Question } from "@/components/question-card";
 
 const BACKEND_WS = process.env.NEXT_PUBLIC_BACKEND_WS ?? "ws://localhost:8100";
@@ -207,7 +208,7 @@ export function PipelineConsole() {
   const [status, setStatus] = useState<Status>("connecting");
   const [busy, setBusy] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
-  const [draft, setDraft] = useState("");
+  const [activeSession, setActiveSession] = useState<string>();
   // Local until something is sent: the user can switch Creative <-> Clone freely on the empty screen.
   const [mode, setMode] = useState<"creative" | "clone">("creative");
   const [panelOpen, setPanelOpen] = useState(false); // history drawer (phones)
@@ -221,22 +222,28 @@ export function PipelineConsole() {
   const analysisShown = useRef(false); // and the top-down analysis
   const briefShown = useRef(false); // and the build team's preparation sheet (CLONE_BRIEF.md)
   const sketchShown = useRef({ read: false, built: false }); // and the sketches (B2 reading, B10 rebuild)
-  const pendingPrompt = useRef<string | null>(null); // typed on the empty screen, sent once Chroma asks for it
-  const pendingClone = useRef<Answer | null>(null); // Clone form filled on the empty screen, sent once Chroma asks for it
   const endRef = useRef<HTMLDivElement>(null);
+  const assetTools = useAttachments(activeSession, busy || !!snap?.running
+    || ["B8", "B9", "B10", "B11"].includes(snap?.state.step ?? "") || !!snap?.state.handover_closed);
 
+  const draft = assetTools.text;
+  const setDraft = assetTools.setText;
   const send = (payload: object) => wsRef.current?.send(JSON.stringify(payload));
 
   useEffect(() => {
-    const ws = new WebSocket(`${BACKEND_WS}/ws/session/${sessionId()}`);
+    const sid = sessionId();
+    const ws = new WebSocket(`${BACKEND_WS}/ws/session/${sid}`);
     wsRef.current = ws;
     ws.onopen = () => {
+      if (wsRef.current !== ws) return;
+      setActiveSession(sid);
       setStatus("open");
       setMode(savedMode()); // after "Đổi chế độ": open the new session in the chosen mode
       setProgressOpen(savedProgress());
     };
-    ws.onclose = () => setStatus("closed");
+    ws.onclose = () => { if (wsRef.current === ws) { setActiveSession(sid); setStatus("closed"); } };
     ws.onmessage = (ev) => {
+      if (wsRef.current !== ws) return;
       const msg = JSON.parse(ev.data);
       if (msg.type === "state") {
         const s = msg as Snapshot;
@@ -268,9 +275,6 @@ export function PipelineConsole() {
         }
         setBusy(false);
         const sig = sigOf(s);
-        // The prompt / Clone form filled on the empty screen answers this question: don't show it again.
-        if ((pendingPrompt.current && s.question?.key === "raw_prompt") ||
-            (pendingClone.current && s.question?.kind === "clone_source")) lastSig.current = sig;
         if (sig && sig !== lastSig.current) {
           lastSig.current = sig;
           lastNote.current = s.notice;
@@ -305,18 +309,6 @@ export function PipelineConsole() {
         } else if (br) {  // the spec changed at B7: the sheet in the thread shows the new version
           setItems((it) => it.map((x) => (x.kind === "brief" && x.text !== br ? { ...x, text: br } : x)));
         }
-        if (pendingClone.current && s.question?.kind === "clone_source") {
-          const a = pendingClone.current;
-          pendingClone.current = null;
-          setBusy(true);
-          send({ type: "answer", value: a.value });
-        }
-        if (pendingPrompt.current && s.question?.key === "raw_prompt") {
-          const text = pendingPrompt.current;
-          pendingPrompt.current = null;
-          setBusy(true);
-          send({ type: "chat", text });
-        }
       } else if (msg.type === "page_link") {
         setItems((it) => it.some((x) => x.kind === "page" && x.text === msg.text) ? it
           : [...it, { kind: "page", text: msg.text, url: msg.url, status: msg.status }]);
@@ -325,13 +317,33 @@ export function PipelineConsole() {
         // user echo: the reply is on its way. Chroma's reply: done — an answer to a question ("Bento là gì?")
         // comes with no new state, so waiting for one would leave the composer locked.
         setBusy(msg.role === "user");
+      } else if (msg.type === "submission_ack") {
+        window.dispatchEvent(new CustomEvent("chromaswarm-submission-ack", {detail: msg.id}));
       } else if (msg.type === "error") {
         setBusy(false);
         setItems((it) => [...it, { kind: "assistant", tone: "error", text: `${msg.message} Bạn gửi lại giúp mình nhé.` }]);
       }
     };
-    return () => ws.close();
+    return () => {
+      ws.onopen = null; ws.onclose = null; ws.onmessage = null;
+      if (wsRef.current === ws) wsRef.current = null;
+      ws.close();
+    };
   }, []);
+
+  const acknowledgeSubmission = assetTools.acknowledge;
+  useEffect(() => {
+    const ack = (event: Event) => { void acknowledgeSubmission((event as CustomEvent<string>).detail); };
+    window.addEventListener("chromaswarm-submission-ack", ack);
+    return () => window.removeEventListener("chromaswarm-submission-ack", ack);
+  }, [acknowledgeSubmission]);
+  const dispatched = useRef<string | null>(null);
+  useEffect(() => {
+    if (status === "open" && assetTools.outbox && dispatched.current !== assetTools.outbox) {
+      dispatched.current = assetTools.outbox;
+      wsRef.current?.send(JSON.stringify({type: "submission", id: assetTools.outbox}));
+    }
+  }, [status, assetTools.outbox]);
 
   useLayoutEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
@@ -378,39 +390,36 @@ export function PipelineConsole() {
   const cloneRefine = cloneMode && question?.kind === "handover";
   const chatOpen = status === "open" && (cloneRefine || (!cloneMode && question?.kind !== "clone_source"));
 
-  const answer = (a: Answer) => {
+  const persistAndSend = async (payload: Record<string, unknown>, consumeText = false) => {
+    if (busy || assetTools.busy || status !== "open") return false;
+    const id = await assetTools.commit(payload, consumeText);
+    if (!id) return false;
+    if (payload.type === "clone_source") saveCloneDraft("", false);
+    setBusy(true);
+    dispatched.current = id;
+    send({type: "submission", id});
+    return true;
+  };
+  const answer = async (a: Answer) => {
     if (!question) return;
-    setItems((it) => [...it, { kind: "user", text: a.label }]);
-    setBusy(true);
-    send({ type: "answer", value: a.value });
+    if (await persistAndSend({type: "answer", value: a.value}))
+      setItems(it => [...it, {kind: "user", text: a.label}]);
   };
-
-  const submit = (text: string) => {
+  const submit = async (text: string) => {
     const t = text.trim();
-    if (!t || busy || status !== "open") return;
-    setDraft("");
-    if (question?.kind === "mode") {
-      // Empty screen: pick Creative, then send the prompt as soon as Chroma asks for it.
-      pendingPrompt.current = t;
-      setBusy(true);
-      send({ type: "answer", value: "creative" });
-      return;
+    if (!t && !assetTools.pending) return;
+    const payload = !t ? {type: "attachments"}
+      : question?.kind === "mode" ? {type: "creative_prompt", text: t}
+      : cloneRefine ? {type: "answer", value: {action: "refine", feedback: t}}
+      : {type: "chat", text: t};
+    if (await persistAndSend(payload, true)) {
+      if (!t) setItems(it => [...it, {kind: "user", text: "Gửi file đính kèm"}]);
+      else if (cloneRefine) setItems(it => [...it, {kind: "user", text: `Tinh chỉnh: ${t}`}]);
     }
-    setBusy(true);
-    if (cloneRefine) {
-      setItems((it) => [...it, { kind: "user", text: `Tinh chỉnh: ${t}` }]);
-      send({ type: "answer", value: { action: "refine", feedback: t } });
-      return;
-    }
-    send({ type: "chat", text: t });
   };
-
-  const submitClone = (a: Answer) => {
-    // Clone is chosen only now, with the form already filled: until then the switch stays reversible.
-    pendingClone.current = a;
-    setItems((it) => [...it, { kind: "user", text: a.label }]);
-    setBusy(true);
-    send({ type: "answer", value: "clone" });
+  const submitClone = async (a: Answer) => {
+    if (await persistAndSend({type: "clone_source", value: a.value}))
+      setItems(it => [...it, {kind: "user", text: a.label}]);
   };
 
   const chooseMode = (m: "creative" | "clone") => {
@@ -516,7 +525,7 @@ export function PipelineConsole() {
             <div className="stack-cell">
               <div data-hidden={mode !== "creative"} aria-hidden={mode !== "creative"} className="flex flex-col gap-4">
                 <Composer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={status !== "open" || mode !== "creative"}
-                  busy={busy} big placeholder="Ví dụ: Landing page bán gốm thủ công, phong cách ấm áp, khách 25–40 tuổi, muốn họ bấm Đặt hàng" />
+                  attachments={assetTools} busy={busy || assetTools.busy} big placeholder="Ví dụ: Landing page bán gốm thủ công, phong cách ấm áp, khách 25–40 tuổi, muốn họ bấm Đặt hàng" />
                 <p className="px-2 text-xs text-fg-3">Gợi ý — bấm để thử ngay:</p>
                 <ul className="grid gap-3 sm:grid-cols-2" aria-label="Gợi ý">
                   {EXAMPLES.map((e) => (
@@ -536,7 +545,9 @@ export function PipelineConsole() {
                 className="self-start rounded-3xl border border-line bg-elevated p-6 shadow-card">
                 {/* inert while hidden: its fields must not take focus behind the Creative panel */}
                 <fieldset disabled={mode !== "clone"} className="contents">
-                  <CloneSource busy={busy || status !== "open"} onAnswer={submitClone} />
+                  <CloneSource busy={busy || assetTools.busy || status !== "open"} onAnswer={submitClone}>
+                    <AttachmentPicker tools={assetTools} />
+                  </CloneSource>
                 </fieldset>
               </div>
             </div>
@@ -597,7 +608,7 @@ export function PipelineConsole() {
                     <Assistant key={i}>
                       {question.kind === "handover" && <BuildPanel state={snap!.state} notice={null} running={false} />}
                       <QuestionCard key={it.sig} question={question} notice={it.note} state={snap!.state}
-                        busy={busy || status !== "open"} onAnswer={answer} chatMode={chatOpen} />
+                        busy={busy || assetTools.busy || status !== "open"} onAnswer={answer} chatMode={chatOpen} attachments={assetTools} />
                     </Assistant>
                   ) : (
                     <Assistant key={i}>
@@ -625,7 +636,7 @@ export function PipelineConsole() {
             </div>
             <div className="shrink-0 px-4 pb-4 pt-2">
               <div className="mx-auto w-full max-w-3xl">
-                <Composer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy}
+                <Composer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy || assetTools.busy} attachments={assetTools}
                   placeholder={cloneRefine ? "Ghi góp ý để tinh chỉnh trang này (vd: tông tối hơn, khoảng cách gọn hơn)…"
                     : cloneMode ? "Clone mode: điền form trong hội thoại ở trên" : "Trả lời Chroma, hỏi lại (vd: “Bento là gì?”) hoặc đổi ý…"} />
                 <p className="mt-2 text-center text-xs text-fg-3">Chroma chỉ dựng sau khi bạn duyệt kế hoạch ở bước B7.</p>
@@ -858,9 +869,9 @@ function Assistant({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Composer({ value, onChange, onSubmit, disabled, busy, placeholder, big = false }: {
+function Composer({ value, onChange, onSubmit, disabled, busy, placeholder, big = false, attachments }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; busy: boolean;
-  placeholder: string; big?: boolean;
+  placeholder: string; big?: boolean; attachments?: AttachmentTools;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -869,12 +880,17 @@ function Composer({ value, onChange, onSubmit, disabled, busy, placeholder, big 
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
-  const ready = !disabled && !busy && !!value.trim();
+  const ready = !disabled && !busy && (!!value.trim() || !!attachments?.pending);
   return (
-    <form className={`flex items-end gap-2 rounded-3xl border border-line bg-elevated shadow-card transition-[border-color,box-shadow] duration-200 focus-within:border-accent/50 focus-within:shadow-float ${big ? "p-3" : "p-2"}`}
+    <form className={`flex flex-col gap-2 rounded-3xl border border-line bg-elevated shadow-card transition-[border-color,box-shadow] duration-200 focus-within:border-accent/50 focus-within:shadow-float ${big ? "p-3" : "p-2"}`}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
+      onDrop={(e) => { e.preventDefault(); if (attachments) void attachments.add(Array.from(e.dataTransfer.files)); }}
+      onPaste={(e) => { if (e.clipboardData.files.length && attachments) { e.preventDefault(); void attachments.add(Array.from(e.clipboardData.files)); } }}
       onSubmit={(e) => { e.preventDefault(); onSubmit(); }} data-swarm-section="chat-bar">
+      {attachments && <div className="px-2 pt-1"><AttachmentPicker tools={attachments} /></div>}
+      <div className="flex items-end gap-2">
       <label htmlFor={big ? "prompt-input" : "chat-input"} className="sr-only">Nhắn cho Chroma</label>
-      <textarea id={big ? "prompt-input" : "chat-input"} ref={ref} rows={1} value={value} disabled={disabled} placeholder={placeholder}
+      <textarea id={big ? "prompt-input" : "chat-input"} ref={ref} rows={1} value={value} disabled={disabled || busy || attachments?.disabled} placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSubmit(); }
@@ -885,6 +901,7 @@ function Composer({ value, onChange, onSubmit, disabled, busy, placeholder, big 
         className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-fg shadow-card transition-[background-color,opacity,transform] duration-200 hover:bg-accent-hover active:scale-95 disabled:bg-line-strong disabled:text-elevated disabled:shadow-none">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden><path d="M9 14V4m0 0L4.5 8.5M9 4l4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
+      </div>
     </form>
   );
 }
