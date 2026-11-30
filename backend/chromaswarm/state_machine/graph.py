@@ -110,6 +110,9 @@ class Deps(BaseModel):
     # async (url, boxes) -> MotionReport; None = real Playwright check, skipped when a fake reader is injected
     motion_check: Any = None
     sketch_check: Any = None  # async (url, boxes, components, out_dir) -> dict; None = real check with the real reader
+    # async (url, models, out_dir) -> list[scene dict]: the user's own page's canvases captured (clone/scene3d.py);
+    # None = real capture with the real reader, skipped with a fake one
+    scene_capture: Any = None
     build: Any = None  # BuildRuntime for B8-B10; None stops after approval (B1-B7 only)
     brief_reader: Any = None  # (prompt) -> agents.brief.Brief | None; None = never read a brief
     copywriter: Any = None  # (state, base PageCopy) -> validated copy dict | None; None = rule-based copy
@@ -348,12 +351,29 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         p.clone.sections = sections
         p.clone.motion_checked = True
         p.clone.motion_report = report.model_dump()
+        capture = scene_capture()
+        if p.clone.owned and report.models and capture:
+            # The user's own page: its canvases captured as they are (Three.js scene, Spline, or a video loop).
+            try:
+                out = deps.artifacts_root / p.session_id / "artifacts" / "scene3d"
+                p.clone.scenes = await capture(p.clone.url, [m.model_dump() for m in report.models], out)
+            except Exception as e:  # never blocks the clone: the canvases get labelled frames instead
+                log.warning("scene capture failed for %s: %s", p.clone.url, e)
+                p.clone.scenes = []
         if sketch_check():
             p.clone.sketched = False  # next pass: the sketch (draw what was read, check it, measure the gaps)
             return {"pipeline": p, "notice": motion_check_summary(report) + " Tiếp theo: vẽ sketch từ những gì đã đọc và đối chiếu với trang thật."}
         analyse_top_down(p)
         p.advance()
         return {"pipeline": p, "notice": motion_check_summary(report)}
+
+    def scene_capture():
+        if deps.scene_capture:
+            return deps.scene_capture
+        if deps.clone_reader is not None:
+            return None  # a fake reading: nothing real to capture
+        from chromaswarm.clone.scene3d import capture_scenes
+        return capture_scenes
 
     def sketch_check():
         if deps.sketch_check:
@@ -429,6 +449,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 sec["motion_params"] = {**(sec.get("motion_params") or {}), effect: params}
             sec["links"] = spec.controls(sec["id"])
             sec["paint"] = spec.layers(sec["id"])
+            sec["models"] = spec.models(sec["id"])
             design = p.clone.design or {}
             spec_sec = next((d for d in design.get("sections", []) if d["id"] == sec["id"]), None)
             if spec_sec:  # the template's numbers (clone_templates): this section's spec + the page's tokens
@@ -496,7 +517,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             if answer == "confirm":
                 p.clone = p.clone.model_copy(update={"owner_confirmed": True})
                 return {"pipeline": p, "notice": None}
-            p.clone = p.clone.model_copy(update={"owner_confirmed": False, "owned": False, "content": None})
+            p.clone = p.clone.model_copy(update={"owner_confirmed": False, "owned": False, "content": None, "scenes": []})
+            try:  # the spec was decided at B2 for an owned page: decide again without its words, photos and scenes
+                spec = build_spec(p.clone)
+                p.clone.spec = spec.model_dump()
+                apply_spec(p, spec)
+                write_brief(p)
+            except Exception as e:
+                log.warning("clone spec rebuild failed: %s", e)
             return {"pipeline": p, "notice": "Đã bỏ chữ và ảnh của trang mẫu; chỉ dựng lại cấu trúc và phong cách."}
         if p.mode is BuildMode.CLONE and p.clone and p.clone.analysed:
             # Measured on the reference page, not guessed; the user reviews them at B7.

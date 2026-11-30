@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Awaitable, Callable
@@ -257,8 +259,44 @@ class LocalBuildRuntime:
         taken = [t for w in written[:-1] if w.id in earlier for t in _strings(earlier[w.id][1])]
         if taken:
             section_copy = section_copy.model_copy(update={"taken": taken})
+        await self._scenes(session, written[-1])
         self._write_component(s, written[-1], section_copy, page, keep=[w.id for w in written])
         s.workspace.write(Step.B9_DEVELOP, page_file(written, page, route))
+
+    async def _scenes(self, session: str, section: Section) -> None:
+        """Clone, the user's own page: what its rebuilt 3D scenes need before the section is written — the
+        captured files under public/3d/<id>/, the scene components, and `three` / Spline installed (only then)."""
+        from chromaswarm.developer.scene3d import component_files, dependencies, scenes_needed
+        kinds = scenes_needed([section])
+        if not kinds:
+            return
+        s = self._s(session)
+        captured = self.root / session / "artifacts" / "scene3d"
+        for m in section.models:
+            sid = str(m.get("id") or "")
+            folder = captured / sid
+            if m.get("mode") == "scene" and sid and re.fullmatch(r"[a-z0-9-]+", sid) and folder.is_dir():
+                for f in sorted(folder.iterdir()):
+                    if f.is_file():
+                        s.workspace.copy_file(Step.B9_DEVELOP, f, f"public/3d/{sid}/{f.name}")
+        for f in component_files(kinds):
+            s.workspace.write(Step.B9_DEVELOP, f)
+        deps, dev = dependencies(kinds)
+        pkg_path = s.workspace.root / "package.json"
+        pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+        missing = {k: v for k, v in deps.items() if k not in pkg.get("dependencies", {})}
+        missing_dev = {k: v for k, v in dev.items() if k not in pkg.get("devDependencies", {})}
+        if not missing and not missing_dev:
+            return
+        pkg.setdefault("dependencies", {}).update(missing)
+        pkg.setdefault("devDependencies", {}).update(missing_dev)
+        s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="package.json", content=json.dumps(pkg, indent=2) + "\n"))
+        proc = await asyncio.create_subprocess_exec(
+            "npm", "install", "--prefer-offline", "--no-audit", "--no-fund", cwd=s.workspace.root,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await proc.communicate()
+        if proc.returncode:
+            log.warning("npm install for the 3D scenes failed: %s", out.decode(errors="replace")[-600:])
 
     def _write_component(self, s: _Session, section: Section, copy: PageCopy, page: str,
                          keep: list[str] | None = None) -> None:

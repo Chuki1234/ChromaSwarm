@@ -1064,6 +1064,9 @@ def render_section(section: Section, copy: PageCopy, page: str = "", content: di
         code = localize_code(fn(section, copy), copy.lang)  # fixed UI words in the page's language
     finally:
         _COLLECT.reset(token)
+    if section.models:  # Clone: canvases / 3D scenes at their measured place, in every kind of section
+        from chromaswarm.developer.scene3d import inject
+        code = inject(code, section)
     if col is not None:
         content[section.id] = localize_value(col.entries, copy.lang)
     return WorkspaceFile(path=f"{folder}/{component_name(section.id)}.tsx", content=code)

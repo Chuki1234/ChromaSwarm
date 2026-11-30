@@ -150,6 +150,10 @@ class CloneSource(BaseModel):
     # B2 effect check (clone/motion_check.py): the page operated with Playwright, effects timed.
     motion_checked: bool = False
     motion_report: dict | None = None
+    # The user's own page only (clone/scene3d.py): canvases captured at B2 to be rebuilt as they are —
+    # {"id": "<section>-3d-<n>", "kind": "three" | "spline" | "video", "files": [...], ...}. Dropped when the
+    # ownership is declined at B3, like `content`.
+    scenes: list[dict] = []
     analysis: str | None = None  # B2 top-down analysis (clone/analysis.py, ANALYSIS.md): measurements only
     # CLONE_BRIEF.md (clone/brief_doc.py): the build team's preparation sheet — concept, sections and why,
     # spacing, type / colour / backgrounds, pictures, every control (hover, click, destination), effects, and

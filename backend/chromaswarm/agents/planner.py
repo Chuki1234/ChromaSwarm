@@ -46,6 +46,9 @@ class Section(BaseModel):
     # box + href) and the backgrounds the reference paints itself, redrawn as decorative layers.
     links: list[dict] = []
     paint: list[dict] = []
+    # Clone mode: the canvases / 3D scenes measured in this section (CloneSpec `model` items), drawn at their
+    # place by developer/scene3d.py — a labelled frame, or the captured scene on the user's own page.
+    models: list[dict] = []
     # Clone mode: the section's spec from the reference's DESIGN.md (design.json: box, padding, components with
     # their tokens + the page's type / colour / component tokens) and, on the user's own site, its real words and
     # pictures by place (reader `texts` / `pics`). developer/clone_templates.py builds the section from them.

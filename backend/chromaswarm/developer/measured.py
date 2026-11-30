@@ -33,6 +33,7 @@ DESKTOP = "@media (min-width: 1200px)"
 # A picture the rebuild does not have (a product screenshot, a 3D scene) keeps its place and width as a skeleton,
 # but no taller than this: a 600-800px grey slab reads as an empty page, not as "a picture goes here".
 SKEL_MAX = 360
+SLOT = "\x00slot"  # picture_label: keep the room, draw nothing (the section's 3D layer draws it)
 # Labels this small inside such a picture are part of it (an app screenshot's own UI), not the page's copy.
 MOCKUP_LABEL_FS = 20
 
@@ -411,6 +412,8 @@ class _Render:
         """An exact-size placeholder for a picture the rebuild does not have (translucent grey: reads on any
         background, never a stand-in photo)."""
         w, h = max(1, round(c.w)), min(SKEL_MAX, max(1, round(c.h)))
+        if label == SLOT:  # the 3D layer draws it: only its room in the layout
+            return f'<span className="m-3d-slot" aria-hidden="true" style={{{{ display: "block", width: "100%", aspectRatio: "{w} / {h}" }}}} />'
         text = (f'<text x="{w / 2:.0f}" y="{h / 2 + 6:.0f}" font-family="sans-serif" font-size="16" fill="#808080" '
                 f'text-anchor="middle">{label}</text>') if label else ""
         svg = ("data:image/svg+xml;utf8," + urllib.parse.quote(
@@ -439,12 +442,22 @@ class _Render:
         return c.w >= 0.9 * float(box.get("width") or 1440) and c.h >= 0.8 * float(box.get("height") or 1)
 
     def picture_label(self, c: Comp) -> str | None:
-        """None: use the user's photo (Art). Otherwise the skeleton's label ("" = none)."""
+        """None: use the user's photo (Art). Otherwise the skeleton's label (`SLOT` = keep the room only: a
+        canvas the section's 3D layer draws at this place, developer/scene3d.py)."""
         if c.media == "canvas":
-            return "3D"
+            return SLOT if self.drawn_as_model(c) else f"3D · {round(c.w)}×{round(c.h)}"
         if c.media == "video":
-            return "Video"
-        return None if self.has_photos else ""
+            return f"Video · {round(c.w)}×{round(c.h)}"
+        return None if self.has_photos else f"Ảnh · {round(c.w)}×{round(c.h)}"
+
+    def drawn_as_model(self, c: Comp) -> bool:
+        """A canvas of the reference that Section.models already draws here (same place, overlapping half or more)."""
+        for m in self.s.models:
+            ix = max(0, min(c.x + c.w, m.get("x", 0) + m.get("w", 0)) - max(c.x, m.get("x", 0)))
+            iy = max(0, min(c.y + c.h, m.get("y", 0) + m.get("h", 0)) - max(c.y, m.get("y", 0)))
+            if ix * iy >= 0.5 * max(1.0, c.w * c.h):
+                return True
+        return False
 
     def back(self, node: Node, layer: Node) -> str:
         """A picture behind the layer's flowing content, at its measured place (desktop)."""
