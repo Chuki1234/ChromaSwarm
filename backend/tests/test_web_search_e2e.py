@@ -91,6 +91,24 @@ def test_web_search_mode_from_the_plus_menu(tmp_path, monkeypatch):
         # A dark operating system must not grey out the light Studio's fields (shadcn `dark:` classes).
         assert field.evaluate('e => getComputedStyle(e).backgroundColor') == 'rgba(0, 0, 0, 0)'
 
+        # One row like the user's reference (“+”, field, send); a second line opens it into two, emptying closes it.
+        form = page.locator('form[data-swarm-section="chat-bar"]:visible')
+        assert form.bounding_box()['height'] <= 64
+        field.fill('Landing page bán nến thơm handmade, phong cách sang trọng, nền kem, màu xanh rêu. ' * 3)
+        expect(form).to_have_attribute('data-expanded', 'true')
+        assert field.bounding_box()['y'] + field.bounding_box()['height'] <= plus.bounding_box()['y'] + 1
+        field.fill('')
+        expect(form).not_to_have_attribute('data-expanded', 'true')
+        assert form.bounding_box()['height'] <= 64
+        field.type('Dòng một')
+        field.press('Shift+Enter')
+        expect(form).to_have_attribute('data-expanded', 'true')
+        field.fill('')
+        page.set_viewport_size({'width': 375, 'height': 900})
+        assert form.bounding_box()['height'] <= 64
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.set_viewport_size({'width': 1440, 'height': 1000})
+
         # Clone talks through its link form: its menu has files only.
         page.get_by_role('radio', name='Clone · từ trang có sẵn').click()
         page.get_by_role('button', name='Thêm file và công cụ', exact=True).click()
@@ -115,7 +133,6 @@ def test_web_search_mode_from_the_plus_menu(tmp_path, monkeypatch):
         expect(field).to_have_attribute('placeholder', 'Tìm kiếm trên mạng…')
         plus.click()
         expect(toggle).to_have_attribute('aria-checked', 'true')
-        form = page.locator('form[data-swarm-section="chat-bar"]:visible')
         expect(menu).to_have_css('opacity', '1')
         page.screenshot(path=str(tmp_path / 'web-search-menu.png'))
         page.keyboard.press('Escape')

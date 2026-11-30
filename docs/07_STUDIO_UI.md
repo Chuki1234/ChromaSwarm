@@ -68,9 +68,15 @@ Lượt này dùng `frontend-ui-engineering` cho UI sản phẩm và `awesome-de
 cho phương pháp tham chiếu. Hai screenshot ChatGPT do người dùng gửi là nguồn
 chính cho cấu trúc chatbox; giữ màu sáng, xanh emerald và font của Chroma.
 
-- `ChatComposer`: khung chung, thẻ file phía trên, textarea tự giãn, thanh công cụ
-  dưới cùng với dấu cộng bên trái và nút gửi tròn bên phải. Dùng ở màn hình đầu
-  Creative, form URL Clone và chat đang diễn ra; không tách hai thiết kế theo mode.
+- `ChatComposer`: khung chung, dạng **một hàng** theo ảnh tham chiếu thứ hai của người
+  dùng: dấu cộng, (pill tìm kiếm), ô nhập, nút gửi tròn. Cao 62px (nút 44px + padding
+  8px), bo 32px. Khi chữ cần dòng thứ hai (tràn hoặc Shift+Enter), khung mở thành hai
+  hàng: ô nhập ở trên, công cụ ở dưới (`data-expanded`). Khung giữ hai hàng đến khi xóa
+  hết chữ để không giật ở điểm xuống dòng. Ô nhập tự giãn tối đa 200px. Thẻ file nằm
+  trên cùng, trong cùng khung. Bố cục là grid 4 cột `auto auto 1fr auto`. Dùng ở màn
+  hình đầu Creative, form URL Clone và chat đang diễn ra; không tách hai thiết kế theo
+  mode. Placeholder dài bị cắt trên một dòng (Chrome không hiện "…" cho placeholder của
+  textarea).
 - `chat-attachments.tsx` › `ComposerMenu`: dấu cộng "Thêm file và công cụ" mở menu
   Radix/shadcn DropdownMenu giống ChatGPT: ba mục file (ảnh/logo, video, tài liệu),
   mỗi mục mở file chooser với bộ lọc riêng; một đường kẻ; rồi công cụ

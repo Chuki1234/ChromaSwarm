@@ -415,7 +415,7 @@ export function CloneSource({ busy, onAnswer, attachments }: { busy: boolean; on
     <div className="flex min-w-0 flex-col gap-4">
       <ChatComposer value={url} onChange={setUrl} busy={busy} disabled={busy}
         label="Link trang muốn dựng lại" submitLabel="Đọc trang mẫu" allowAttachmentOnly={false} inputMode="url"
-        placeholder="Dán link trang web bạn muốn dựng lại…" big attachments={attachments}
+        placeholder="Dán link trang web bạn muốn dựng lại…" attachments={attachments}
         onSubmit={() => {
           if (url.trim()) onAnswer({ value: { url: url.trim(), owned }, label: `${url.trim()}${owned ? " (trang của tôi)" : ""}` });
         }} />

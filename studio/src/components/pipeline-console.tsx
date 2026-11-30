@@ -550,7 +550,7 @@ export function PipelineConsole() {
             <div className="stack-cell">
               <div data-hidden={mode !== "creative"} aria-hidden={mode !== "creative"} className="flex flex-col gap-4">
                 <ChatComposer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={status !== "open" || mode !== "creative"}
-                  attachments={assetTools} busy={busy || assetTools.busy} big placeholder="Hỏi Chroma hoặc mô tả ý tưởng của bạn…" search={searchMode} />
+                  attachments={assetTools} busy={busy || assetTools.busy} placeholder="Hỏi Chroma hoặc mô tả ý tưởng của bạn…" search={searchMode} />
                 <p className="px-2 text-xs text-fg-3">Gợi ý — bấm để thử ngay:</p>
                 <ul className="grid gap-3 sm:grid-cols-2" aria-label="Gợi ý">
                   {EXAMPLES.map((e) => (
