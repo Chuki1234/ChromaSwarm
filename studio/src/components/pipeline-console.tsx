@@ -129,6 +129,8 @@ type Snapshot = {
   tools: string[];
   clarity_score: number;
   running: boolean;
+  /** Why the AI is paused (402 credit used up, 401 bad key); null when it works. */
+  ai_down?: string | null;
 };
 
 type Status = "connecting" | "open" | "closed";
@@ -609,6 +611,13 @@ export function PipelineConsole() {
             </div>
             <div className="shrink-0 px-4 pb-4 pt-2">
               <div className="mx-auto w-full max-w-3xl">
+                {snap?.ai_down && (
+                  // Never let a page built by the rules pass for one written by the AI.
+                  <p role="status" className="mb-2 rounded-xl border border-line bg-elevated px-3 py-2 text-sm text-fg-2">
+                    <span className="font-medium text-danger">AI đang tạm dừng.</span> {snap.ai_down} Trong lúc này trang được dựng bằng luật có sẵn,
+                    chữ là chữ mẫu theo ngành.
+                  </p>
+                )}
                 <Composer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy}
                   placeholder={cloneRefine ? "Ghi góp ý để tinh chỉnh trang này (vd: tông tối hơn, khoảng cách gọn hơn)…"
                     : cloneMode ? "Clone mode: điền form trong hội thoại ở trên" : "Trả lời Chroma, hỏi lại (vd: “Bento là gì?”) hoặc đổi ý…"} />

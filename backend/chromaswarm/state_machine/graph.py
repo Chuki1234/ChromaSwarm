@@ -33,7 +33,6 @@ from chromaswarm.agents.consultant import (
     RuleBasedConsultant,
     extract_cta,
     interpret_surface,
-    project_title,
     split_color,
     surface_in_text,
     surface_question,
@@ -49,7 +48,7 @@ from chromaswarm.clone.reader import clone_limits, guess_domain, motion_summary,
 from chromaswarm.developer.i18n import normalise
 from chromaswarm.build.runtime import SectionCheck
 from chromaswarm.agents.brief import Brief, mode_from_background
-from chromaswarm.developer.content import build_copy
+from chromaswarm.developer.content import build_copy, site_name
 from chromaswarm.developer.copywriter import copy_key
 from chromaswarm.developer.industry import pack_for as industry_pack
 from chromaswarm.developer.real_content import fields as real_fields, parse as parse_real
@@ -726,7 +725,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     notice = read_notice(p, p.reference_reading)
             if path and p.reference_reading:
                 dna = shot_dna(p.reference_reading)
-        project = project_title(p.raw_prompt or "")
+        project = site_name(p)
         inputs = design_inputs(p, project, dna)
         spec = build_design_spec(inputs)
         # Optional LLM prose; the engine default stays unless every number it cites is grounded.
@@ -748,7 +747,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     # ---------------------------------------------------------------- B6
     def b6(state: GraphState) -> dict:
         p = _copy(state)
-        project = project_title(p.raw_prompt or "")
+        project = site_name(p)
         spec = build_design_spec(design_inputs(p, project))
         theme = Theme(p.pillars.theme)
         _, seed, user_supplied = split_color(p.pillars.color or "light", theme)
@@ -779,7 +778,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 p.clone.spec = spec.model_dump()
                 apply_spec(p, spec)
                 write_brief(p)
-                project = project_title(p.raw_prompt or "")
+                project = site_name(p)
                 p.plan_md = render_plan_md(p, build_design_spec(design_inputs(p, project)))
                 write_artifact(p, "PLAN.md", p.plan_md)
         if data.get("approve") is True:
@@ -871,7 +870,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
 
     # ---------------------------------------------------------------- B8-B10
     def build_context(p: PipelineState) -> tuple[str, Any, list[Section]]:
-        project = project_title(p.raw_prompt or "")
+        project = site_name(p)
         spec = build_design_spec(design_inputs(p, project))
         return project, spec, page_sections(p)
 

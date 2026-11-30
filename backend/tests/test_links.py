@@ -44,7 +44,7 @@ def test_no_generated_section_has_a_bare_hash_link(page):
         code = render_section(sec, copy, page).content
         assert 'href="#"' not in code, (page, sec.id)
         for target in re.findall(r'href="#([\w-]+)"', code):  # in-page links point at a section of this page
-            assert target == "details" or target in {s.id for s in page_sections(st)}, (page, sec.id, target)
+            assert target in ("details", "dat-hang") or target in {s.id for s in page_sections(st)}, (page, sec.id, target)
 
 
 def test_sections_can_be_linked_to():

@@ -59,6 +59,26 @@ def channels(contact: str) -> Channels:
     return out
 
 
+def contact_lines(contact: str) -> list[tuple[str, str]]:
+    """The owner's contact line as footer lines, each with a link when it is one: "zalo 0905 111 222" -> Zalo
+    chat, a phone -> call, an email -> mail. "45 Lê Đình Dương · 6h30–20h · zalo 0905…" -> 3 lines."""
+    out: list[tuple[str, str]] = []
+    for part in re.split(r"\s+[·|•]\s+|\n", contact or ""):
+        part = part.strip(" ,;")
+        if not part:
+            continue
+        text = part if EMAIL.match(part) else part[:1].upper() + part[1:]
+        href = ""
+        if m := EMAIL.search(part):
+            href = f"mailto:{m.group(0)}"
+        elif m := PHONE.search(part):
+            digits = re.sub(r"\D", "", m.group(1))
+            digits = "0" + digits[2:] if digits.startswith("84") else digits
+            href = f"https://zalo.me/{digits}" if ZALO.search(part) else f"tel:{digits}"
+        out.append((text, href))
+    return out[:6]
+
+
 VI = dict(
     at="lúc", total="Tổng cộng", payment="Thanh toán", receive="Cách nhận hàng", close="Đóng", item="Chọn", qty="Số lượng", date="Ngày", time="Giờ", party="Số người",
     pickup="Nhận tại cửa hàng", ship="Giao tận nơi", address="Địa chỉ giao", name="Họ và tên",
@@ -496,7 +516,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
   // Which form sent it: the main-button dialog, the cart page, the booking page or the contact page
-  const source = ["checkout", "booking", "contact"].includes(String(body.source)) ? String(body.source) : "order";
+  const source = ["checkout", "booking", "contact", "newsletter"].includes(String(body.source)) ? String(body.source) : "order";
   const lines = Array.isArray(body.lines)
     ? body.lines.slice(0, 20).map((l) => ({ name: text((l as Record<string, unknown>)?.name, 120),
         qty: Math.max(1, Math.min(50, Number((l as Record<string, unknown>)?.qty) || 1)) })).filter((l) => l.name)
@@ -514,8 +534,10 @@ export async function POST(req: Request) {
   const contact = order.contact.replace(/[\s.\-()]/g, "");
   const phoneOk = PHONE.test(contact);
   const date = /^\d{4}-\d{2}-\d{2}$/;
-  if (!order.name) errors.name = L.err_name;
-  if (source === "order") {
+  if (!order.name && source !== "newsletter") errors.name = L.err_name;
+  if (source === "newsletter") {
+    if (!EMAIL.test(order.contact)) errors.phone = L.err_contact;
+  } else if (source === "order") {
     if (ORDER.items.length && ORDER.item_required && !ORDER.items.some(([n]) => n === order.item)) errors.item = L.err_item;
     if (order.item && !ORDER.items.some(([n]) => n === order.item)) errors.item = L.err_item;
     if (ORDER.when && !date.test(order.date)) errors.date = L.err_when;
@@ -548,6 +570,19 @@ export async function POST(req: Request) {
     saved = true;
   } catch {
     saved = false; // read-only disk (serverless): the webhook or the shop's own channels take over
+  }
+  // The owner hears of it at once: a Telegram message when TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set
+  const tg = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID;
+  if (tg && chat) {
+    const what = order.item ? `${order.item} × ${order.qty}` : order.lines.map((l) => `${l.name} × ${l.qty}`).join(", ");
+    const textMsg = [`Đơn mới #${id} (${source})`, what, [order.date, order.time].filter(Boolean).join(" "),
+      `${order.name} · ${order.contact}`, order.address, order.pay, order.note].filter(Boolean).join("\n");
+    try {
+      await fetch(`https://api.telegram.org/bot${tg}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat, text: textMsg }) });
+    } catch {
+      // the order is saved anyway; the owner sees it on /quan-ly-don
+    }
   }
   let forwarded = false;
   const hook = process.env.ORDER_WEBHOOK_URL;
@@ -597,4 +632,12 @@ Nút chính của trang (ví dụ "Đặt bánh") mở form đặt hàng. Khách
 - **Chạy trên máy của bạn hoặc máy chủ riêng:** đơn được lưu vào `data/orders.jsonl`, mỗi dòng một đơn. File này chứa số điện thoại của khách: đừng đưa nó lên mạng.
 - **Đăng lên Vercel hoặc nơi không ghi được file:** tạo một webhook nhận đơn (Google Sheets qua Apps Script, Make hoặc Zapier), rồi đặt biến môi trường `ORDER_WEBHOOK_URL` bằng địa chỉ đó.
 - **Chưa có cả hai:** khách thấy dòng "Đơn chưa gửi tự động được" và các nút Zalo, gọi điện, nhắn tin, email lấy từ `content/order.ts` (mục `channels`). Hãy điền số điện thoại hoặc Zalo của bạn ở đó.
+- **Xem đơn:** đặt biến `ADMIN_PASSWORD` (trong `.env.local`) rồi mở `/quan-ly-don`; trình duyệt hỏi mật khẩu. Chưa đặt biến này thì trang không mở được.
+- **Báo đơn mới qua Telegram:** tạo bot với @BotFather, lấy token và mã cuộc trò chuyện, rồi đặt `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`. Mỗi đơn mới gửi một tin nhắn.
+
+## 5. Tên miền, chia sẻ link, chính sách
+
+- Đặt `SITE_URL` bằng địa chỉ thật của trang (ví dụ `https://bepnhamay.vn`) để `sitemap.xml` và ảnh khi chia sẻ link dùng đúng địa chỉ.
+- Tên, mô tả, ảnh chia sẻ, Zalo, số điện thoại, mạng xã hội và tài khoản nhận chuyển khoản nằm ở `content/site.ts`.
+- Trang `/chinh-sach` ghi cách trang giữ thông tin khách, cộng chính sách giao hàng / đổi trả bạn đã viết. Hãy đọc lại và sửa cho đúng cách bạn làm.
 """

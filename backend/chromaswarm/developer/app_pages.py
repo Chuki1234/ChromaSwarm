@@ -39,6 +39,22 @@ def _amount(price: str) -> int | None:
     return int(digits) if 3 <= len(digits) <= 10 else None
 
 
+_PRICE = re.compile(r"(\d+(?:[.,]\d+)*)\s*(k|nghìn|ngàn|tr|triệu|đồng|đ|₫|vnđ|vnd)?(?!\w)", re.I)
+
+
+def format_price(price: str) -> str:
+    """One way of writing prices on a page: "85k" -> "85.000₫", "1,5tr" -> "1.500.000₫", "Từ 200000" ->
+    "Từ 200.000₫", "85k/hộp" -> "85.000₫/hộp". Anything not read as a price ("Liên hệ") is kept as written."""
+    text = (price or "").strip()
+    m = _PRICE.search(text)
+    if not m:
+        return text
+    amount = _amount(m.group(0))
+    if amount is None or (not m.group(2) and amount < 1000):
+        return text
+    return text[:m.start()] + f"{amount:,}".replace(",", ".") + "₫" + text[m.end():]
+
+
 # ----------------------------------------------------------------- cart & checkout
 
 for vi, en in [
@@ -52,7 +68,11 @@ for vi, en in [
     ("Bạn điền đủ họ tên, số điện thoại 10 số và địa chỉ nhé.", "Please fill in your name, a 10-digit phone number and address."),
     ("Giỏ hàng đang trống, bạn chọn thêm sản phẩm nhé.", "Your cart is empty — add a product first."),
     ("Cảm ơn bạn! Chúng tôi sẽ gọi xác nhận đơn trong 15 phút.", "Thank you! We will call to confirm within 15 minutes."),
-    ("Miễn phí giao hàng cho đơn từ 500.000₫", "Free delivery on orders from 500,000₫"),
+    ("Báo khi xác nhận", "Confirmed with your order"), ("Tiền hàng", "Items total"),
+    ("Cửa hàng gửi số tài khoản khi gọi xác nhận đơn.", "The shop sends its account number when it calls to confirm."),
+    ("Mã VietQR chuyển ${money(paid)} cho ${SITE.bank.holder}", "VietQR code: pay ${money(paid)} to ${SITE.bank.holder}"),
+    ("Nội dung chuyển khoản:", "Transfer note:"),
+    ("Phí giao (nếu có) cửa hàng báo khi xác nhận.", "Any delivery fee is confirmed with your order."),
 ]:
     T(vi, en)
 
@@ -115,14 +135,13 @@ def cart_checkout(s, c) -> str:
                 </li>
               ))}
             </ul>
-            {lines.length > 0 && <p className="t-caption muted">Miễn phí giao hàng cho đơn từ 500.000₫</p>}
           </div>
           <form className="card checkout" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
             <h2 className="t-h3">Tóm tắt đơn hàng</h2>
             <dl className="summary">
-              <div><dt className="t-body muted">Tạm tính</dt><dd className="t-body t-num">{money(subtotal)}</dd></div>
-              <div><dt className="t-body muted">Phí giao hàng</dt><dd className="t-body t-num">{shipping ? money(shipping) : "Miễn phí"}</dd></div>
-              <div className="summary-total"><dt className="t-h4">Tổng cộng</dt><dd className="t-h4 t-num">{money(subtotal + shipping)}</dd></div>
+              {/* never a fee the shop did not set: it is told when the order is confirmed */}
+              <div><dt className="t-body muted">Phí giao hàng</dt><dd className="t-body">Báo khi xác nhận</dd></div>
+              <div className="summary-total"><dt className="t-h4">Tiền hàng</dt><dd className="t-h4 t-num">{money(subtotal)}</dd></div>
             </dl>
             <label htmlFor="co-name" className="t-body">Họ và tên</label>
             <input id="co-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)}
@@ -145,6 +164,15 @@ def cart_checkout(s, c) -> str:
               <div className="stack" role="status">
                 <p className="t-body"><strong>{ORDER_L.done}{code}</strong></p>
                 <p className="t-body muted">{ORDER_L.done_hint}</p>
+                {PAY[pay] === "Chuyển khoản ngân hàng" && (SITE.bank.account ? (
+                  <div className="pay-qr">
+                    {SITE.bank.code && <img alt={`Mã VietQR chuyển ${money(paid)} cho ${SITE.bank.holder}`} width={220} height={250}
+                      src={`https://img.vietqr.io/image/${SITE.bank.code}-${SITE.bank.account}-compact2.png?amount=${paid}&addInfo=${encodeURIComponent(code)}&accountName=${encodeURIComponent(SITE.bank.holder)}`} />}
+                    <p className="t-body">{SITE.bank.bank} · {SITE.bank.account} · {SITE.bank.holder}</p>
+                    <p className="t-caption muted">Nội dung chuyển khoản: <strong>{code}</strong></p>
+                    <p className="t-caption muted">Phí giao (nếu có) cửa hàng báo khi xác nhận.</p>
+                  </div>
+                ) : <p className="t-body muted">Cửa hàng gửi số tài khoản khi gọi xác nhận đơn.</p>)}
               </div>
             ) : (
               <button type="submit" className="btn btn-primary" disabled={sent === "sending"} data-swarm-id="place-order"
@@ -162,12 +190,12 @@ def cart_checkout(s, c) -> str:
   const [tried, setTried] = useState(false);
   const [sent, setSent] = useState<"idle" | "sending" | "done" | "offline">("idle");
   const [code, setCode] = useState("");
+  const [paid, setPaid] = useState(0);
   const [error, setError] = useState("");
   const subtotal = cartTotal(lines);
-  const shipping = subtotal === 0 || subtotal >= 500000 ? 0 : 30000;
   const phoneOk = /^0\\d{9}$/.test(phone.replace(/\\s/g, ""));
   const summary = [...lines.map((l) => `${l.name} × ${l.qty} (${money(l.price * l.qty)})`),
-    `${ORDER_L.total}: ${money(subtotal + shipping)}`, `${ORDER_L.name}: ${name}`, `${ORDER_L.phone}: ${phone}`,
+    `${ORDER_L.total}: ${money(subtotal)}`, `${ORDER_L.name}: ${name}`, `${ORDER_L.phone}: ${phone}`,
     `${ORDER_L.address}: ${address}`, `${ORDER_L.payment}: ${PAY[pay]}`].join("\\n");
   const submit = async () => {
     setTried(true);
@@ -177,14 +205,14 @@ def cart_checkout(s, c) -> str:
     setSent("sending");
     // sent to the app's own API (developer/order.py); not delivered → the shop's own channels
     const r = await sendOrder({ source: "checkout", lines: lines.map((l) => ({ name: l.name, qty: l.qty })), name, contact: phone,
-      address, pay: PAY[pay], note: `${ORDER_L.total}: ${money(subtotal + shipping)}` });
-    if (r.ok) { setCode(r.id); setSent("done"); clearCart(); return; } // sent: the cart starts over
+      address, pay: PAY[pay], note: `${ORDER_L.total}: ${money(subtotal)}` });
+    if (r.ok) { setCode(r.id); setPaid(subtotal); setSent("done"); clearCart(); return; } // sent: the cart starts over
     if (r.errors) { setError(Object.values(r.errors)[0]); setSent("idle"); return; }
     setSent("offline"); // not sent: the cart stays, its summary goes out on the shop's own channels
   };
 '''
-    prelude = (f"\nconst ITEMS = {_js(items)};\nconst PAY = {_js(['Thanh toán khi nhận hàng', 'Chuyển khoản ngân hàng', 'Ví điện tử'])};\n"
-               + ORDER_IMPORT)
+    prelude = (f"\nconst ITEMS = {_js(items)};\nconst PAY = {_js(['Thanh toán khi nhận hàng', 'Chuyển khoản ngân hàng'])};\n"
+               + ORDER_IMPORT + 'import { SITE } from "@/content/site";\n')
     return _component(s, _root(s, "s-cart", inner), client=True, prelude=prelude, body=body)
 
 

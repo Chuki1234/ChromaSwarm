@@ -149,3 +149,95 @@ def stock_photos(text: str, domain: Domain | None) -> list[str]:
     if not topic:
         return []
     return [f"{CDN}{pid}?auto=format&fit=crop&q=80" for pid in TOPICS[topic][1]]
+
+
+# ------------------------------------------------------------------ photo per item
+# What each curated photo shows (checked by eye 2026-11-21), as words an item's name may contain.
+# "*" = a scene of the shop or the trade (a counter, a rack, a room): fits any item of that topic
+# without showing a wrong product. A photo with no entry here is never put on an item card.
+SUBJECTS: dict[str, list[str]] = {
+    # bakery: 0 shop counter (hero), 1 croissants and rolls, 2 bread loaves, 3 pastry counter, 4 cupcakes, 5 cake case
+    "photo-1568254183919-78a4f43a2877": ["*"],
+    "photo-1597528662465-55ece5734101": ["croissant", "sừng bò", "bánh mì bơ", "bánh mì hoa cúc", "brioche"],
+    "photo-1608198093002-ad4e005484ec": ["sourdough", "bánh mì", "baguette", "bread", "bánh mì đen", "nguyên cám"],
+    "photo-1534432182912-63863115e106": ["*", "bánh ngọt", "pastry", "tart", "bánh bông lan", "hộp quà"],
+    "photo-1547398847-19d7560a6257": ["cupcake", "muffin", "bánh nướng nhỏ"],
+    "photo-1583338917451-face2751d8d5": ["bánh kem", "cake", "gato", "cheesecake", "mousse", "tiramisu", "bánh sinh nhật"],
+    # coffee: 0 tools and latte, 1 espresso basket, 2 and 3 beans, 4 cup with beans
+    "photo-1497935586351-b67a49e012bf": ["*", "latte", "cappuccino", "bạc xỉu", "cà phê sữa"],
+    "photo-1511920170033-f8396924c348": ["espresso", "americano"],
+    "photo-1447933601403-0c6688de566e": ["hạt", "beans", "rang", "arabica", "robusta"],
+    "photo-1587734195503-904fca47e0e9": ["hạt", "beans", "rang xay"],
+    "photo-1610632380989-680fe40816c6": ["*", "cà phê", "coffee", "cà phê đen", "phin"],
+    # tea: every photo is matcha
+    "photo-1565117661210-fd54898de423": ["matcha", "trà xanh"], "photo-1515823064-d6e0c04616a7": ["matcha latte", "matcha"],
+    "photo-1766426910014-63a302fa137e": ["matcha latte", "matcha"], "photo-1589698272390-0501a07619bb": ["matcha"],
+    "photo-1785711571852-8edfd71e92ef": ["matcha đá", "matcha latte"], "photo-1624893578106-a98840591afc": ["bột matcha", "matcha"],
+    # restaurant: plated dishes, any dish
+    **{pid: ["*"] for pid in ["photo-1682264933304-1943bfa8df38", "photo-1663530761401-15eefb544889",
+                              "photo-1676471926534-d5c9771909fa", "photo-1627858034922-72a657d6b3c2",
+                              "photo-1684568519316-f0fb02f7826b", "photo-1681270543584-8e541a1bb056"]},
+    # fashion: 0 knitwear rack, 1 rack of shirts, 2 coat and bags, 3 t-shirts, 4 shirt, 5 red tee
+    "photo-1558769132-cb1aea458c5e": ["*", "len", "áo len", "cardigan", "knit"],
+    "photo-1767968037382-8eb9c564339f": ["*", "sơ mi", "váy", "đầm", "linen"],
+    "photo-1483985988355-763728e1935b": ["áo khoác", "coat", "túi", "túi xách"],
+    "photo-1562157873-818bc0726f68": ["áo thun", "t-shirt", "tee", "áo phông", "basic"],
+    "photo-1601762603339-fd61e28b698a": ["sơ mi", "blouse", "shirt"],
+    "photo-1529139574466-a303027c1d8b": ["áo thun", "streetwear", "local brand", "graphic"],
+    # skincare: 0 serum dropper, 1 set of bottles, 2 lotion tube, 3 toner, 4 cream jar, 5 drop of serum
+    "photo-1608571423902-eed4a5ad8108": ["serum", "tinh chất", "dầu dưỡng", "oil"],
+    "photo-1580870069867-74c57ee1bb07": ["*", "bộ", "combo", "set", "sữa rửa mặt"],
+    "photo-1620916566398-39f1143ab7be": ["lotion", "sữa dưỡng", "kem chống nắng", "tuýp", "sữa rửa mặt"],
+    "photo-1552046122-03184de85e08": ["toner", "nước hoa hồng", "nước cân bằng"],
+    "photo-1785581778868-79100f7fe56c": ["kem dưỡng", "cream", "kem", "mặt nạ"],
+    "photo-1764694187667-f28a05a52c0e": ["serum", "tinh chất"],
+    # furniture: 0 and 2 and 4 sofas, 1 rattan chair, 3 white chair, 5 lounge chairs
+    "photo-1724582586458-a51791349977": ["*", "sofa", "phòng khách"],
+    "photo-1758486561455-ebd0d3ba7423": ["ghế mây", "ghế", "chair", "rattan"],
+    "photo-1567016376408-0226e4d0c1ea": ["sofa", "sofa da", "kệ"],
+    "photo-1547587091-f883cf8f0c12": ["ghế", "chair", "ghế ăn"],
+    "photo-1523755231516-e43fd2e8dca5": ["sofa", "sofa nỉ", "bàn trà"],
+    "photo-1762544968153-b9b47435fefd": ["*", "ghế thư giãn", "armchair", "ghế lười"],
+    # flowers, candles: any bouquet / any candle
+    **{pid: ["*"] for pid in TOPICS["flowers"][1] + TOPICS["candle"][1]},
+    # jewelry: 0 earring and ring, 1 and 3 rings, 2 necklace, 4 earrings, 5 necklace worn
+    "photo-1617038220319-276d3cfab638": ["bông tai", "khuyên tai"], "photo-1543294001-f7cd5d7fb516": ["nhẫn", "ring"],
+    "photo-1782400027969-a4970b076eb1": ["dây chuyền", "vòng cổ", "necklace"], "photo-1631982690223-8aa4be0a2497": ["nhẫn", "ring"],
+    "photo-1535632066927-ab7c9ab60908": ["bông tai", "khuyên tai", "earring"],
+    "photo-1585960622850-ed33c41d6418": ["*", "dây chuyền", "mặt dây"],
+}
+NO_PHOTO = "-"  # Art draws its tonal placeholder: a missing photo is better than a wrong one
+
+
+def topic_of(text: str, domain: Domain | None) -> str | None:
+    return pick_topic(text, domain) if enabled() else None
+
+
+def item_photos(topic: str, names: list[str]) -> list[str]:
+    """A photo per item of a curated topic: the one that shows what the item's name says, else a scene of
+    the trade, else NO_PHOTO. Never the hero photo (the topic's first), never one photo on two items, never
+    another product ("Sourdough" never gets cupcakes). A photo's main subject (its first word) is matched
+    first, so "Croissant bơ" keeps the croissant photo even when "Bánh mì hoa cúc" could also use it."""
+    ids = TOPICS[topic][1]
+    hero = ids[0]
+    # A topic not labelled yet (spa, hotel…): its photos are scenes of the trade, any one fits any item.
+    subjects = SUBJECTS if any(pid in SUBJECTS for pid in ids) else {pid: ["*"] for pid in ids}
+    pairs = []
+    for n, name in enumerate(names):
+        low, folded = (name or "").lower(), fold(name or "")
+        for pid in ids[1:]:
+            words = [w for w in subjects.get(pid, []) if w != "*"]
+            for k, w in enumerate(words):
+                if _find(w, low, folded):
+                    pairs.append((k == 0, len(w), -n, n, pid))
+    out: list[str | None] = [None] * len(names)
+    used = {hero}
+    for *_, n, pid in sorted(pairs, reverse=True):
+        if out[n] is None and pid not in used:
+            out[n], _ = pid, used.add(pid)
+    for n in range(len(names)):
+        if out[n] is None:
+            out[n] = next((pid for pid in ids if pid not in used and "*" in subjects.get(pid, [])), None)
+            if out[n]:
+                used.add(out[n])
+    return [f"{CDN}{pid}?auto=format&fit=crop&q=80" if pid else NO_PHOTO for pid in out]

@@ -27,7 +27,9 @@ from chromaswarm.developer.measured import measurable, render_measured
 from chromaswarm.engines.design_spec import DesignSpec
 
 from chromaswarm.developer.cart import CART_CSS, CART_TSX
-from chromaswarm.developer.order import GUIDE as ORDER_GUIDE, ORDER_CSS, ORDER_DIALOG_TSX, ORDER_ROUTE_TS, OrderSpec, order_file
+from chromaswarm.developer.site import (ADMIN_PAGE_TSX, FLOAT_TSX, MIDDLEWARE_TS, NOT_FOUND_TSX, POLICY_PAGE_TSX,
+                                        ROBOTS_TS, SITE_CSS, SITEMAP_TS, SiteInfo, icon_svg, site_file)
+from chromaswarm.developer.order import GUIDE as ORDER_GUIDE, ORDER_CSS, ORDER_DIALOG_TSX, ORDER_ROUTE_TS, OrderSpec, contact_lines, order_file
 from chromaswarm.developer.motion_js import GSAP_VERSION, MOTION_TSX, SCENE_CSS, SCENE_TSX, THREE_VERSION, motion_config
 
 NEXT_VERSION = "16.4.5"
@@ -147,8 +149,19 @@ import "./wireframe.css";
 
 import {{ Motion }} from "@/components/Motion";
 import {{ OrderDialog }} from "@/components/OrderDialog";
+import {{ FloatContact }} from "@/components/FloatContact";
+import {{ SITE }} from "@/content/site";
 
-export const metadata: Metadata = {{ title: {_js(project)} }};
+// Name, description and the photo shown when the link is shared (content/site.ts, rewritten on every page build)
+const shareImage = SITE.image.startsWith("https://images.unsplash.com/") ? `${{SITE.image}}&w=1200&h=630` : SITE.image;
+export const metadata: Metadata = {{
+  metadataBase: new URL(process.env.SITE_URL || "http://localhost:3000"),
+  title: SITE.name,
+  description: SITE.description || undefined,
+  openGraph: {{ title: SITE.name, description: SITE.description || undefined, siteName: SITE.name, type: "website",
+    images: shareImage ? [{{ url: shareImage, width: 1200, height: 630 }}] : undefined }},
+  icons: SITE.logo ? {{ icon: SITE.logo }} : undefined,
+}};
 
 export default function RootLayout({{ children }}: {{ children: React.ReactNode }}) {{
   return (
@@ -157,7 +170,7 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
         <link rel="preconnect" href="https://fonts.googleapis.com" />
 {links}
       </head>
-      <body>{{children}}<OrderDialog /><Motion /></body>
+      <body>{{children}}<OrderDialog /><FloatContact /><Motion /></body>
     </html>
   );
 }}
@@ -175,6 +188,15 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
         WorkspaceFile(path="components/OrderDialog.tsx", content=ORDER_DIALOG_TSX),
         WorkspaceFile(path="components/Cart.tsx", content=CART_TSX),
         routes_file({}),
+        site_file(SiteInfo(name=project, lang=spec.inputs.lang)),
+        WorkspaceFile(path="components/FloatContact.tsx", content=FLOAT_TSX),
+        WorkspaceFile(path="app/chinh-sach/page.tsx", content=POLICY_PAGE_TSX),
+        WorkspaceFile(path="app/not-found.tsx", content=NOT_FOUND_TSX),
+        WorkspaceFile(path="app/sitemap.ts", content=SITEMAP_TS),
+        WorkspaceFile(path="app/robots.ts", content=ROBOTS_TS),
+        WorkspaceFile(path="app/icon.svg", content=icon_svg(project, _hex(spec, "accent"), _hex(spec, "accent-fg"))),
+        WorkspaceFile(path="app/quan-ly-don/page.tsx", content=ADMIN_PAGE_TSX),
+        WorkspaceFile(path="middleware.ts", content=MIDDLEWARE_TS),
         WorkspaceFile(path="app/api/orders/route.ts", content=ORDER_ROUTE_TS),
         order_file(OrderSpec(kind="lead", brand=project, title="Liên hệ", item_label="", item_required=False)),
         WorkspaceFile(path="components/Scene3D.tsx", content=SCENE_TSX),
@@ -182,6 +204,13 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
         images_file(photos or []),
         WorkspaceFile(path="HUONG_DAN.md", content=guide(project)),
     ]
+
+
+def _hex(spec: DesignSpec, name: str) -> str:
+    try:
+        return spec.palette.get(name).hex
+    except Exception:  # noqa: BLE001 — a palette without that token: a neutral icon
+        return "#222222" if name == "accent" else "#ffffff"
 
 
 def routes_file(routes: dict[str, str]) -> WorkspaceFile:
@@ -387,7 +416,8 @@ type Props = {{ label: string; ratio?: string; tone?: number; sizes?: string; sr
 /** The item's own photo (src), else the shared photos, else tonal placeholders (also when a photo fails to load). */
 export function Art({{ label, ratio = "4 / 5", tone = 0, sizes = "(min-width: 1024px) 50vw, 100vw", src }}: Props) {{
   const fallback = ART[tone % ART.length];
-  const photo = src || (PHOTOS.length ? PHOTOS[tone % PHOTOS.length] : null);
+  // src "-": no photo shows this item; the tonal placeholder rather than a photo of something else
+  const photo = src === "-" ? null : src || (PHOTOS.length ? PHOTOS[tone % PHOTOS.length] : null);
   // Unsplash serves any width on request: let the browser pick one for the slot.
   const sized = photo && photo.startsWith("https://images.unsplash.com/");
   return (
@@ -454,6 +484,8 @@ def _nav(s: Section, c: PageCopy) -> str:
         <a href="/" className="nav-logo" data-swarm-id="nav-logo" data-swarm-role="link">{{BRAND}}</a>
         <nav className={{open ? "nav-links is-open" : "nav-links"}} aria-label="Điều hướng chính">
           {{LINKS.map(([label, href]) => <a key={{label}} href={{href}} className="nav-link" onClick={{() => setOpen(false)}}>{{label}}</a>)}}
+          {{/* the open phone menu ends on the page's main action */}}
+          <a href="#dat-hang" className="btn btn-primary nav-cta" data-swarm-id="nav-menu-cta" data-swarm-role="button" onClick={{() => setOpen(false)}}>{{{_js(c.cta)}}}</a>
         </nav>
 {{actions}}
         <button type="button" className="icon-btn nav-toggle" data-swarm-id="nav-menu-toggle" data-swarm-role="button"
@@ -558,7 +590,7 @@ def _hero_text(s: Section, c: PageCopy) -> str:
                 {{state === "ok" ? "Đã đăng ký, cảm ơn bạn." : state === "error" ? "Email chưa đúng định dạng." : ""}}
               </p>
             </form>'''
-        body = '  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "ok" | "error">("idle");\n'
+        body = '  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "sending" | "ok" | "error" | "failed">("idle");\n'
     else:
         action = f'''            <div className="row">
               <button type="button" className="btn btn-primary" data-swarm-id="cta-primary" data-swarm-role="button"
@@ -587,14 +619,26 @@ def _z_rows(s: Section, c: PageCopy) -> str:
           {ROWS.map(([title, text], i) => (
             <div key={title} className={i % 2 ? "split split-5-7 is-flipped" : "split split-7-5"}>
               {/* the photo always takes the wide column; ratios alternate so rows do not repeat */}
-              <Art label={title} ratio={i % 2 ? "4 / 5" : "3 / 2"} tone={i + 1} sizes="(min-width: 1024px) 58vw, 100vw" />
+              <Art label={title} src={PICS[i]} ratio={i % 2 ? "4 / 3" : "3 / 2"} tone={i + 1} sizes="(min-width: 1024px) 58vw, 100vw" />
               <div className="stack"><h2 className="t-h2">{title}</h2><p className="t-lead">{text}</p></div>
             </div>
           ))}
         </div>'''
-    prelude = f"\nconst ROWS = {_js(c.story[:3])};\n"
+    rows = c.story[:3]
+    spare = c.spare_images
+    if spare is not None and len(spare) < len(rows) and not c.product_ui:
+        # Not enough photos that no card already shows: numbered text columns rather than the cards' photos again
+        inner = '''        <ol id="details" className="z-list">
+          {ROWS.map(([title, text], i) => (
+            <li key={title} className="z-item">
+              <span className="z-num" aria-hidden>{String(i + 1).padStart(2, "0")}</span>
+              <h2 className="t-h3">{title}</h2><p className="t-body muted">{text}</p>
+            </li>
+          ))}
+        </ol>'''
+    prelude = f"\nconst ROWS = {_js(rows)};\nconst PICS: (string | undefined)[] = {json.dumps((spare or [])[:len(rows)] if spare else [])};\n"
     if c.product_ui:  # software: each feature row shows the product, titled by the feature, not a stock photo
-        inner = inner.replace('<Art label={title} ratio={i % 2 ? "4 / 5" : "3 / 2"} tone={i + 1} sizes="(min-width: 1024px) 58vw, 100vw" />',
+        inner = inner.replace('<Art label={title} src={PICS[i]} ratio={i % 2 ? "4 / 3" : "3 / 2"} tone={i + 1} sizes="(min-width: 1024px) 58vw, 100vw" />',
                               "<ProductPreview {...PREVIEW} title={title} />")
         prelude += f"const PREVIEW = {_js(preview_props(c), 'preview')};\n"
     return _component(s, _root(s, "s-z", inner), prelude=prelude)
@@ -602,7 +646,7 @@ def _z_rows(s: Section, c: PageCopy) -> str:
 
 def _bento(s: Section, c: PageCopy) -> str:
     items = [i.model_dump() | {"amount": _amount(i.price) if c.shop else None} for i in (c.cards or c.items)[:4]]
-    inner = '''        <div className="section-head"><p className="eyebrow">Bộ sưu tập</p><h2 className="t-h2">Những mẫu được chọn nhiều nhất</h2></div>
+    inner = '''        <div className="section-head"><p className="eyebrow">Bộ sưu tập</p><h2 className="t-h2">Được khách chọn nhiều nhất</h2></div>
         <p className="t-body muted added-note" aria-live="polite">{added ? `Đã thêm ${added} vào giỏ` : ""}</p>
         <div className="bento">
           {ITEMS.map((it, i) => (
@@ -614,16 +658,21 @@ def _bento(s: Section, c: PageCopy) -> str:
                 {it.price && <span className="t-body price">{it.price}</span>}
               </div>
               <button type="button" className="btn-link" data-swarm-id={`quick-view-trigger-${i + 1}`} data-swarm-role="modal-trigger"
-                onClick={() => setActive(i)}>Xem nhanh {it.name.toLowerCase()}</button>
+                onClick={() => setActive(i)}>Xem nhanh<span className="sr-only"> {it.name}</span></button>
             </article>
           ))}
         </div>
         {active !== null && (
           <div className="modal-scrim" role="presentation" onClick={() => setActive(null)}>
-            <div className="modal" role="dialog" aria-modal="true" aria-label={ITEMS[active].name} onClick={(e) => e.stopPropagation()}>
-              <h3 className="t-h3">{ITEMS[active].name}</h3>
-              {ITEMS[active].price && <p className="t-h4">{ITEMS[active].price}</p>}
-              <p className="t-body">{ITEMS[active].note}</p>
+            <div className="modal modal-quick" role="dialog" aria-modal="true" aria-label={ITEMS[active].name} onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => { if (e.key === "Escape") setActive(null); }}>
+              {/* the photo of the item, its words and its price: enough to decide without leaving the page */}
+              <Art label={ITEMS[active].name} src={ITEMS[active].image} ratio="4 / 3" tone={active + 4} sizes="(min-width: 768px) 560px, 100vw" />
+              <div className="stack quick-copy">
+                <h3 className="t-h3">{ITEMS[active].name}</h3>
+                {ITEMS[active].price && <p className="t-h4 price">{ITEMS[active].price}</p>}
+                {ITEMS[active].note && <p className="t-body muted">{ITEMS[active].note}</p>}
+              </div>
               <div className="row">
                 <button type="button" className="btn btn-primary" data-swarm-id="quick-view-order" data-swarm-role="button"
                   onClick={() => {
@@ -633,7 +682,7 @@ def _bento(s: Section, c: PageCopy) -> str:
                     else openOrder(name);
                   }}>{ITEMS[active].amount && ORDER.cart ? "Thêm vào giỏ" : CTA_LABEL}</button>
                 {ROUTES.pdp && <a href={detail(ITEMS[active].name)} className="btn-link" data-swarm-id="quick-view-detail" data-swarm-role="link">Xem chi tiết</a>}
-                <button type="button" className="btn btn-ghost" data-swarm-id="quick-view-close" data-swarm-role="button"
+                <button type="button" className="btn btn-ghost" data-swarm-id="quick-view-close" data-swarm-role="button" autoFocus
                   onClick={() => setActive(null)}>Đóng</button>
               </div>
             </div>
@@ -646,7 +695,7 @@ def _bento(s: Section, c: PageCopy) -> str:
 
 def _accordion(s: Section, c: PageCopy) -> str:
     inner = '''        <div className="split split-5-7 align-start">
-          <div className="section-head"><p className="eyebrow">Hỏi đáp</p><h2 className="t-h2">Điều bạn nên biết trước khi bắt đầu</h2></div>
+          <div className="section-head"><p className="eyebrow">Hỏi đáp</p><h2 className="t-h2">Những điều khách hay hỏi</h2></div>
           <div className="faq">
             {FAQS.map(([q, a], i) => (
               <div key={q} className="faq-item">
@@ -675,9 +724,10 @@ def _band(s: Section, c: PageCopy) -> str:
           <div className="band-actions">
             <button type="button" className="btn btn-inverse" data-swarm-id="cta-closing" data-swarm-role="button"
               onClick={{() => openOrder()}}>{{{_js(c.cta)}}}</button>
-            <a href="{c.more_href}" className="link-arrow" data-swarm-id="cta-closing-secondary" data-swarm-role="link">{{{_js(c.cta_secondary)}}} <span aria-hidden>→</span></a>
+__BAND_SECONDARY__
           </div>
         </div>'''
+    inner = inner.replace("__BAND_SECONDARY__", f'''            <a href="{c.more_href}" className="link-arrow" data-swarm-id="cta-closing-secondary" data-swarm-role="link">{{{_js(c.cta_secondary)}}} <span aria-hidden>→</span></a>''')
     return _component(s, _root(s, "s-band", inner), client=True)
 
 
@@ -688,25 +738,40 @@ def _footer(s: Section, c: PageCopy) -> str:
           <nav className="footer-col" aria-label="Hỗ trợ"><p className="t-body">Hỗ trợ</p>
             {{{_js(c.footer_links)}.map(([l, href]) => <a key={{l}} href={{href}} className="footer-link">{{l}}</a>)}}</nav>'''
     inner = f'''        <div className={{{json.dumps("footer-grid footer-shop" if c.shop else "footer-grid")}}}>
-          <div className="stack"><strong className="t-h4">{{{_js(c.brand)}}}</strong>__CONTACT__<p className="t-caption muted">{{{_js(c.footer_line)}}}</p></div>{cols}
-          <form className="stack" noValidate onSubmit={{(e) => {{ e.preventDefault(); setState(/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email) ? "ok" : "error"); }}}}>
+          <div className="stack"><strong className="t-h4">{{{_js(c.brand)}}}</strong>__CONTACT__</div>{cols}
+          <form className="stack newsletter" noValidate onSubmit={{async (e) => {{
+            e.preventDefault();
+            if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) {{ setState("error"); return; }}
+            setState("sending");
+            const r = await sendOrder({{ source: "newsletter", contact: email }});  // saved with the orders (app/api/orders)
+            setState(r.ok ? "ok" : "failed");
+            if (r.ok) setEmail("");
+          }}}}>
             <label htmlFor="newsletter" className="t-body">Nhận tin mới qua email</label>
             {{/* §6.1: messages sit above the field, where autofill menus and the keyboard cannot cover them */}}
-            <p id="newsletter-msg" className="t-caption" role="status">
-              {{state === "ok" ? "Đã đăng ký, cảm ơn bạn." : state === "error" ? "Nhập email đầy đủ, ví dụ ten@email.com" : ""}}
+            <p id="newsletter-msg" className="t-caption newsletter-msg" role="status">
+              {{state === "ok" ? "Đã đăng ký, cảm ơn bạn." : state === "error" ? "Nhập email đầy đủ, ví dụ ten@email.com"
+                : state === "failed" ? "Chưa gửi được, bạn thử lại sau ít phút nhé." : ""}}
             </p>
             <div className="row">
-              <input id="newsletter" type="email" className="input" value={{email}} onChange={{(e) => setEmail(e.target.value)}}
+              <input id="newsletter" type="email" className="input" placeholder="ten@email.com" autoComplete="email" value={{email}} onChange={{(e) => setEmail(e.target.value)}}
                 data-swarm-id="footer-newsletter-input" data-swarm-role="input"
                 aria-invalid={{state === "error"}} aria-describedby="newsletter-msg" />
-              <button type="submit" className="btn btn-primary" data-swarm-id="footer-newsletter-submit" data-swarm-role="button">Đăng ký nhận tin</button>
+              <button type="submit" className="btn btn-primary" disabled={{state === "sending"}} data-swarm-id="footer-newsletter-submit" data-swarm-role="button">Đăng ký nhận tin</button>
             </div>
           </form>
-        </div>'''
+        </div>
+        <p className="t-caption muted footer-bottom">{{{_js(c.footer_line)}}}</p>'''
     shown = c.contact and c.contact not in c.footer_line  # the footer line may already carry it
-    inner = inner.replace("__CONTACT__", f'<p className="t-body">{{{_js(c.contact)}}}</p>' if shown else "")
+    lines = contact_lines(c.contact) if shown else []
+    if c.site.get("map"):
+        lines.append(("Chỉ đường trên Google Maps", c.site["map"]))
+    lines += [(net, url) for net, url in c.site.get("socials") or []]
+    inner = inner.replace("__CONTACT__", (
+        '\n            <ul className="footer-contact">{' + _js(lines) + '.map(([t, h]) => <li key={t}>{h ? <a href={h} className="footer-link" {...(h.startsWith("http") ? { target: "_blank", rel: "noopener" } : {})}>{t}</a> : t}</li>)}</ul>'
+    ) if lines else "")
     return _component(s, _root(s, "s-footer", inner, tag="footer"), client=True,
-                      body='  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "ok" | "error">("idle");\n')
+                      body='  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "sending" | "ok" | "error" | "failed">("idle");\n')
 
 
 def _hero_overlay(s: Section, c: PageCopy) -> str:
@@ -930,17 +995,24 @@ def _title_count(s: Section, c: PageCopy) -> str:
     inner = f'''        <div className="row between">
           <h1 className="t-h1">Tất cả sản phẩm <span className="t-body muted">{len(c.items)} sản phẩm</span></h1>
           <label className="row t-body">Sắp xếp
-            <select className="input" value={{sort}} onChange={{(e) => setSort(e.target.value)}} data-swarm-id="sort-select" data-swarm-role="input">
+            <select className="input" value={{sort}} data-swarm-id="sort-select" data-swarm-role="input" onChange={{(e) => {{
+              setSort(e.target.value);
+              const u = new URL(window.location.href); u.searchParams.set("xep", e.target.value);
+              window.history.replaceState(null, "", u);  // the grid (its own section) reads it
+              window.dispatchEvent(new Event("catalog:change"));
+            }}}}>
               <option value="new">Mới nhất</option><option value="asc">Giá tăng dần</option><option value="desc">Giá giảm dần</option>
             </select>
           </label>
         </div>'''
-    return _component(s, _root(s, "s-title", inner), client=True, body='  const [sort, setSort] = useState("new");\n')
+    return _component(s, _root(s, "s-title", inner), client=True, body='  const [sort, setSort] = useState("new");\n'
+                      '  useEffect(() => {\n    const x = new URLSearchParams(window.location.search).get("xep");\n'
+                      '    if (x === "asc" || x === "desc") setSort(x);\n  }, []);\n')
 
 
 def _sidebar_grid(s: Section, c: PageCopy) -> str:
     # each item's own category (or the one its name says); the filter lists only categories that have items
-    items = [i.model_dump() | {"cat": i.category or guess_category(i.name, c.categories)} for i in c.items]
+    items = [i.model_dump() | {"cat": i.category or guess_category(i.name, c.categories), "amount": _amount(i.price)} for i in c.items]
     used = [cat for cat in c.categories if any(it["cat"] == cat for it in items)]
     inner = '''        <div className="sidebar-grid">
           <button type="button" className="btn btn-ghost filter-toggle" data-swarm-id="filter-drawer-toggle" data-swarm-role="button"
@@ -958,7 +1030,10 @@ def _sidebar_grid(s: Section, c: PageCopy) -> str:
                 <button type="button" className="btn-link" data-swarm-id="filter-reset" data-swarm-role="button"
                   onClick={() => setFilter("Tất cả")}>Xem tất cả sản phẩm</button></p>
             )}
-            {ITEMS.filter((it) => filter === "Tất cả" || it.cat === filter).map((it, i) => (
+            {ITEMS.filter((it) => filter === "Tất cả" || it.cat === filter)
+              .sort((a, b) => sort === "asc" ? (a.amount ?? Infinity) - (b.amount ?? Infinity)
+                : sort === "desc" ? (b.amount ?? -1) - (a.amount ?? -1) : 0)
+              .slice(0, shown).map((it, i) => (
               <a key={it.name} href={detail(it.name)} className="product" data-swarm-id={`product-card-${i + 1}`} data-swarm-role="card">
                 <Art label={it.name} src={it.image} ratio="4 / 5" tone={i} /><h3 className="t-h4">{it.name}</h3><p className="t-body muted">{it.price}</p>
               </a>
@@ -966,19 +1041,30 @@ def _sidebar_grid(s: Section, c: PageCopy) -> str:
           </div>
         </div>'''
     return _component(s, _root(s, "s-catalog", inner), client=True,
-                      prelude=f"\nconst ITEMS = {_js(items)};\nconst CATS = {_js(used)};\n",
+                      prelude=f"\nconst ITEMS = {_js(items)};\nconst CATS = {_js(used)};\nconst PAGE = 8;\n",
                       body='  const [filter, setFilter] = useState("Tất cả");\n  const [drawer, setDrawer] = useState(false);\n'
-                           # a category card elsewhere links here as ?dm=<category>
-                           '  useEffect(() => {\n    const dm = new URLSearchParams(window.location.search).get("dm");\n'
-                           '    if (dm && CATS.includes(dm)) setFilter(dm);\n  }, []);\n')
+                           '  const [sort, setSort] = useState("new");\n  const [shown, setShown] = useState(PAGE);\n'
+                           # a category card elsewhere links here as ?dm=<category>; the sort control and
+                           # "load more" are other sections: they talk through ?xep= and window events
+                           '  useEffect(() => {\n    const read = () => setSort(new URLSearchParams(window.location.search).get("xep") || "new");\n'
+                           '    const dm = new URLSearchParams(window.location.search).get("dm");\n'
+                           '    if (dm && CATS.includes(dm)) setFilter(dm);\n    read();\n'
+                           '    const more = (e: Event) => setShown((e as CustomEvent<number>).detail);\n'
+                           '    window.addEventListener("catalog:change", read);\n    window.addEventListener("catalog:more", more);\n'
+                           '    return () => { window.removeEventListener("catalog:change", read); window.removeEventListener("catalog:more", more); };\n'
+                           '  }, []);\n')
 
 
 def _load_more(s: Section, c: PageCopy) -> str:
     inner = '''        <div className="row center">
-          <p className="t-body muted" aria-live="polite">Đang hiển thị {shown} sản phẩm</p>
-          <button type="button" className="btn btn-ghost" data-swarm-id="load-more" data-swarm-role="button" onClick={() => setShown(shown + 8)}>Hiện thêm 8 sản phẩm</button>
+          <p className="t-body muted" aria-live="polite">Đang hiển thị {Math.min(shown, TOTAL)} / {TOTAL} sản phẩm</p>
+          {shown < TOTAL && <button type="button" className="btn btn-ghost" data-swarm-id="load-more" data-swarm-role="button" onClick={() => {
+            const next = shown + 8; setShown(next);
+            window.dispatchEvent(new CustomEvent("catalog:more", { detail: next }));  // the grid is its own section
+          }}>Hiện thêm sản phẩm</button>}
         </div>'''
-    return _component(s, _root(s, "s-more", inner), client=True, body="  const [shown, setShown] = useState(8);\n")
+    return _component(s, _root(s, "s-more", inner), client=True, body="  const [shown, setShown] = useState(8);\n",
+                      prelude=f"\nconst TOTAL = {len(c.items)};\n")
 
 
 def _tabs(s: Section, c: PageCopy) -> str:
@@ -1250,6 +1336,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .product-link:hover, .product-link:focus-visible { text-decoration: underline; text-underline-offset: 4px; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+/* a field beside its button: never squeezed to a sliver in a narrow column (the button wraps under it instead) */
+.row > .input { flex: 1 1 220px; }
+.newsletter .row > .btn { flex: 1 0 auto; }
 .between { justify-content: space-between; }
 .center { justify-content: center; }
 .muted { color: var(--text-secondary); }
@@ -1341,6 +1430,16 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 .nav-links { display: none; gap: 32px; }
 .nav-links.is-open { display: flex; flex-direction: column; position: absolute; inset: 64px 0 auto 0; padding: 24px var(--gutter);
   background: var(--bg-primary); border-bottom: 1px solid var(--border-subtle); }
+/* the open phone menu: a panel that reads apart from the page under it, one line per link, the main action last */
+.nav-links.is-open { box-shadow: 0 16px 32px color-mix(in srgb, var(--text-primary) 14%, transparent); gap: 0; }
+.nav-links.is-open .nav-link { border-bottom: 1px solid var(--border-subtle); }
+.nav-cta { display: none; }
+.nav-links.is-open .nav-cta { display: inline-flex; margin-top: 24px; width: 100%; }
+@media (min-width: 768px) { .s-nav:not(.s-nav-shop) .nav-links .nav-cta { display: none; }
+  .s-nav:not(.s-nav-shop) .nav-links.is-open { box-shadow: none; gap: 32px; }
+  .s-nav:not(.s-nav-shop) .nav-links.is-open .nav-link { border-bottom: 0; } }
+@media (min-width: 1024px) { .nav-links .nav-cta { display: none !important; }
+  .nav-links.is-open { box-shadow: none; gap: 32px; } .nav-links.is-open .nav-link { border-bottom: 0; } }
 .nav-logo { transition: color var(--duration) var(--ease); }
 .nav-logo-img { display: block; height: 32px; width: auto; max-width: 160px; object-fit: contain; }
 .nav-logo:hover { text-decoration: underline; text-underline-offset: 4px; }
@@ -1362,19 +1461,26 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 @media (min-width: 768px) { .bento { grid-template-columns: repeat(3, 1fr); } .bento-wide { grid-column: span 2; }
   .bento > :nth-child(3):last-child { grid-column: 1 / -1; } }  /* 3 cards: the last one closes the row */
 .modal-scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px;
-  background: color-mix(in srgb, var(--text-primary) 45%, transparent); }
+  background: color-mix(in srgb, var(--text-primary) 60%, transparent); }
 .modal { display: flex; flex-direction: column; gap: 16px; width: min(480px, 100%); padding: 32px;
   background: var(--bg-elevated); border-radius: var(--radius-lg); }
+.modal-quick { width: min(560px, 100%); max-height: calc(100dvh - 48px); overflow-y: auto; }
+.modal-quick .art { border-radius: var(--radius-md); }
+.quick-copy { gap: 8px; }
 .faq { display: flex; flex-direction: column; border-top: 1px solid var(--border-subtle); }
 .faq-item { border-bottom: 1px solid var(--border-subtle); }
-.faq-q { display: flex; justify-content: space-between; gap: 16px; width: 100%; min-height: 64px; padding-block: 16px;
-  background: none; border: 0; text-align: left; font-size: var(--text-lead); cursor: pointer; }
-.faq-q:hover > span:first-child { text-decoration: underline; text-underline-offset: 4px; }
-.faq-a { padding-bottom: 24px; color: var(--text-secondary); }
+/* padding-inline 0: the button's default inset pushed the question 6px right of its answer */
+.faq-q { display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; min-height: 64px;
+  padding: 16px 0; background: none; border: 0; text-align: left; font-size: var(--text-lead); cursor: pointer;
+  transition: color 150ms ease; }
+.faq-q:hover, .faq-q[aria-expanded="true"] { color: var(--action-ink); }
+.faq-q > span:last-child { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px;
+  border: 1px solid var(--border-subtle); font-size: 1.125rem; line-height: 1; }
+.faq-a { padding: 0 44px 24px 0; max-width: 62ch; color: var(--text-secondary); }
 .s-band { background: var(--text-primary); color: var(--bg-primary); }  /* neutral: the accent is for actions only */
 .band { display: grid; gap: 32px; }
 .band-copy { display: flex; flex-direction: column; gap: 16px; }
-.band .t-h2 { max-width: 22ch; }
+.band .t-h2 { max-width: 30ch; }
 .band-note { color: color-mix(in oklch, var(--bg-primary) 86%, var(--text-primary)); }  /* APCA Lc ≥ 60 on the dark band */
 .band-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; }
 .s-band .link-arrow { color: var(--bg-primary); }
@@ -1382,7 +1488,18 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
   .band { grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 64px; }
 }
 .s-footer { border-top: 1px solid var(--border-subtle); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .footer-grid { display: grid; gap: var(--grid-gap); }
+.footer-contact { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; color: var(--text-secondary); }
+/* one rhythm for plain lines and links (links keep a 32px tap height) */
+.footer-contact li { min-height: 32px; display: flex; align-items: center; }
+.footer-contact .footer-link { min-height: 32px; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.footer-bottom { max-width: none; margin-top: 48px; padding-top: 24px; border-top: 1px solid var(--border-subtle); }
+.newsletter-msg:empty { display: none; }
+.z-list { display: grid; gap: 40px; list-style: none; margin: 0; padding: 0; }
+@media (min-width: 768px) { .z-list { grid-template-columns: repeat(3, 1fr); gap: 32px; } }
+.z-item { display: flex; flex-direction: column; gap: 12px; padding-top: 24px; border-top: 1px solid var(--border-strong); }
+.z-num { font-family: var(--font-display); font-size: var(--text-h3); color: var(--action-ink); line-height: 1; }
 @media (min-width: 768px) { .footer-grid { grid-template-columns: 1fr 1fr; } }
 .s-alt { background: var(--bg-surface); }
 /* Store header actions + footer columns. With icons the menu collapses below 1024px, not 768px. */
@@ -1413,7 +1530,8 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 .footer-col > p { font-weight: 600; margin-bottom: 4px; }
 .footer-link { min-height: 48px; display: inline-flex; align-items: center; color: var(--text-secondary); text-decoration: none; }
 .footer-link:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
-@media (min-width: 1024px) { .footer-shop { grid-template-columns: 1.4fr 1fr 1fr 1.6fr; } }
+/* three columns for its three blocks: a fourth, empty column squeezed the newsletter field to a sliver */
+@media (min-width: 1024px) { .footer-shop { grid-template-columns: 1.4fr 1fr 1.6fr; } }
 
 /* Hero repertoire (planner.hero_structure) */
 .s-hero-overlay { position: relative; display: flex; align-items: flex-end; min-height: min(88vh, 860px);
@@ -1523,4 +1641,4 @@ from chromaswarm.developer.app_pages import APP_CSS, PREVIEW_CSS, PRODUCT_PREVIE
 from chromaswarm.developer.app_pages import RENDERERS as _APP_RENDERERS  # noqa: E402
 
 BY_STRUCTURE.update(_APP_RENDERERS)
-BASE_CSS += APP_CSS + SCENE_CSS + PREVIEW_CSS + ORDER_CSS + CART_CSS
+BASE_CSS += APP_CSS + SCENE_CSS + PREVIEW_CSS + ORDER_CSS + CART_CSS + SITE_CSS

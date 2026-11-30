@@ -171,3 +171,55 @@ Kết quả: QA báo đạt 100% cả 4 bài. Nhưng một chủ tiệm bánh nh
   - các trang chính sách (A6);
   - các dòng danh sách bài viết không còn là link, vì chưa có trang bài viết.
 
+
+### Đã sửa (21/11): luật chất lượng (theo đề xuất "Website Intelligence", phần P0)
+
+- **AI hỏng thì nói rõ (lỗi 8):** sau lỗi 402 hoặc 401 đầu tiên, hệ thống ngừng gọi AI trong 10 phút; Studio hiện dòng "AI đang tạm dừng" kèm lý do và cách sửa.
+- **Tên tiệm (lỗi 4, 5):** lấy trọn tên sau "tên / tiệm / quán / khách sạn…", dừng ở chữ thường đầu tiên: "Bếp Nhà Mây", "Gác Nhỏ", "Hồng Nhung". Không lấy tên địa danh. Tiêu đề tab, DESIGN.md và PRODUCT.md dùng tên này.
+- **Màu (lỗi 7):** màu người dùng chọn được dùng cho nút chính, ở mọi phong cách.
+- **Giá (lỗi 17):** mọi giá viết một kiểu: "85k" thành "85.000₫".
+- **Ảnh (lỗi 18):** ảnh mẫu được ghi chú đã chụp món gì. Mỗi món nhận ảnh đúng món của nó; không lặp ảnh, không dùng lại ảnh phần đầu trang. Không có ảnh đúng thì để khung trống màu nền, không lấy ảnh món khác.
+- **Ngành (mục B):** thêm khách sạn và homestay (form đặt phòng), bất động sản, công ty dịch vụ, trung tâm ngoại ngữ, studio chụp ảnh.
+
+### Đã sửa (21/11): đóng vai khách, soi lại trang tiệm bánh ở 1440 / 1024 / 375
+
+- **Ô email ở chân trang bị bóp còn vài pixel:** chân trang shop chia 4 cột nhưng chỉ có 3 khối, ô email nằm ở cột hẹp. Giờ chia 3 cột; ô nhập không bao giờ bị bóp, thiếu chỗ thì nút xuống dòng. Ô có gợi ý "ten@email.com".
+- **Đăng ký nhận tin là giả:** trước chỉ hiện "Đã đăng ký". Giờ email được lưu cùng các đơn (`data/orders.jsonl`, loại `newsletter`); không gửi được thì trang nói rõ.
+- **FAQ lệch lề:** câu hỏi bị thụt vào 6px so với câu trả lời (lề mặc định của nút). Giờ thẳng hàng. Dấu +/− nằm trong vòng tròn; câu đang mở đổi màu thay cho gạch chân.
+- **Chân trang dồn mọi thứ vào một dòng:** địa chỉ, giờ, Zalo, email và © nằm chung một dòng chữ nhỏ. Giờ mỗi thứ một dòng; Zalo mở chat, số điện thoại bấm gọi, email mở thư; © nằm ở dòng cuối, có đường kẻ.
+- **Phần giới thiệu lặp lại ảnh của thẻ sản phẩm,** và một ảnh cao gần 1000px. Khi không còn ảnh nào chưa dùng, phần này chuyển thành 3 cột chữ có đánh số 01, 02, 03. Khi còn ảnh thì dùng ảnh chưa dùng, tỉ lệ đều nhau.
+- **"Xem nhanh sourdough nguyên cám":** tên món bị viết thường. Giờ nút ghi "Xem nhanh"; tên món chỉ đọc cho trình đọc màn hình.
+- **Cửa sổ Xem nhanh sơ sài:** giờ có ảnh món, giá, mô tả; bấm Esc để đóng; nền phía sau tối hơn.
+- **Form "Đặt bánh" hiện giá kiểu cũ** ("85k", "120.000đ"). Giờ cùng kiểu với trang ("85.000₫").
+- **Menu điện thoại dính vào nội dung bên dưới:** giờ có bóng đổ, đường kẻ giữa các mục và nút "Đặt bánh" ở cuối.
+- **Chữ:**
+  - mô tả món viết hoa chữ đầu ("Đặt trước 1 ngày");
+  - tiêu đề "Những mẫu được chọn nhiều nhất" thành "Được khách chọn nhiều nhất";
+  - tiêu đề "Điều bạn nên biết trước khi bắt đầu" thành "Những điều khách hay hỏi";
+  - dải cuối trang không còn gãy thành 3 dòng hẹp.
+- **Bất động sản nhận nhầm tiệm nội thất,** vì prompt có chữ "căn hộ". Giờ ngành nội thất được xét trước.
+
+### Đã sửa (21/11): nhóm "trang web dựng ra"
+
+- **Nút Zalo / Gọi nổi trên điện thoại:**
+  - lấy từ dòng liên hệ chủ tiệm nhập;
+  - ẩn trên máy tính;
+  - tự ẩn khi khách cuộn tới chân trang, để không che ô email.
+- **Chân trang:** có thêm "Chỉ đường trên Google Maps" (link theo địa chỉ chủ tiệm), link Facebook / Instagram… và link "Chính sách". Form B4 có 3 ô mới: mạng xã hội, tài khoản nhận chuyển khoản, chính sách giao hàng / đổi trả.
+- **Trang /chinh-sach:**
+  - chính sách giao hàng / đổi trả chủ tiệm viết;
+  - cách trang giữ thông tin khách (đúng với mọi trang dựng ra).
+  - Không có chính sách nào bị tự bịa.
+- **SEO:**
+  - mô tả trang;
+  - ảnh và tiêu đề khi chia sẻ link lên Zalo / Facebook;
+  - favicon là chữ cái đầu của tên tiệm, theo màu nút;
+  - `sitemap.xml`, `robots.txt`;
+  - trang 404 bằng tiếng Việt, có nút về trang chủ và Zalo.
+- **Chữ đầu trang không còn hiện dần từ trong suốt (lỗi 24):** phần đang nằm trên màn hình lúc mở trang không bị ẩn để chờ hiệu ứng.
+- **"Sắp xếp" và "Hiện thêm sản phẩm" chạy thật:** sắp xếp theo giá tăng / giảm; nút "Hiện thêm" ẩn khi đã hiện hết.
+- **Chủ tiệm xem đơn tại /quan-ly-don:**
+  - cần mật khẩu `ADMIN_PASSWORD`; chưa đặt thì trang không mở được;
+  - mỗi đơn mới có tin nhắn Telegram, nếu chủ tiệm đặt bot.
+- **VietQR:** khách chọn chuyển khoản thì sau khi đặt hiện mã QR đúng số tiền, nội dung chuyển khoản là mã đơn. Ngân hàng không nhận ra thì chỉ hiện số tài khoản dạng chữ.
+- **Giỏ hàng không còn bịa phí giao:** trước tự đặt 30.000₫ và "miễn phí từ 500.000₫". Giờ ghi "Báo khi xác nhận". Bỏ lựa chọn "Ví điện tử" vì tiệm chưa có ví nào.

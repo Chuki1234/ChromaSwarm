@@ -68,6 +68,8 @@ class PageCopy(BaseModel):
     routes: dict[str, str] = {}  # built pages, sitemap slug -> route (content/routes.ts)
     more_href: str = "#details"  # the secondary CTA ("Xem chi tiết"): the story rows, else the part after the hero
     learn_href: str = ""  # the feature showcase's "Tìm hiểu thêm": the page's FAQ, else no link
+    site: dict = {}  # SiteInfo (developer/site.py) for content/site.ts: name, share photo, channels, socials, bank
+    spare_images: list[str] | None = None  # stock photos no card shows (content.item_photos); None = not known
     footer_links: list[tuple[str, str]] = []  # shop footer help links that lead somewhere (content.footer_links)
     order: OrderSpec | None = None  # the form the main button opens (developer/order.py)
     taken: list[str] = []  # Clone measured sections: lines earlier sections of the page already show
@@ -237,17 +239,61 @@ for _pool in (HEADLINE, SUBHEAD, CLOSING):
 _SLOGAN = re.compile(r"^\s*(?:slogan|thông điệp|tagline)\s*[:\-]\s*(.+)$", re.I)
 
 
-NAMED = re.compile(r"(?:tên|thương hiệu|brand)\s+[“\"']?([A-ZÀ-Ỹ][\wÀ-ỹ&'-]{1,24}(?:\s[A-ZÀ-Ỹ][\wÀ-ỹ&'-]{1,24})?)")
+# A brand comes after a word that introduces it ("tên", "tiệm", "quán cà phê", "khách sạn"…) as a run of
+# capitalised words, and ends at the first lowercase word: "tiệm nail Hồng Nhung quận 7" -> "Hồng Nhung",
+# "mở tiệm bánh tên Bếp Nhà Mây ở Đà Nẵng" -> "Bếp Nhà Mây". Never the whole sentence, never cut short.
+_INTRO = re.compile(r"(?<!\w)(?:tên(?:\s+là)?|thương hiệu|nhãn hiệu|brand|tiệm|quán|cửa hàng|shop|salon|spa|studio|"
+                    r"công ty|nhà hàng|khách sạn|homestay|resort|villa|phòng khám|nha khoa|trung tâm|thẩm mỹ viện|"
+                    r"cafe|café|tiệm bánh|thương hiệu riêng)(?!\w)", re.I)
+_QUOTED = re.compile(r"(?:tên|thương hiệu|brand)\s+(?:là\s+)?[“\"']([^”\"']{2,40})[”\"']", re.I)
+_STOPS = {"ở", "tại", "muốn", "bán", "cho", "để", "với", "và", "quận", "phường", "huyện", "tp", "thành", "chuyên",
+          "của", "gần", "trên", "dành", "cần", "mới", "có", "đang", "web", "website", "trang", "làm", "mở", "khu"}
+PLACES = {"hà nội", "sài gòn", "đà nẵng", "đà lạt", "huế", "hội an", "nha trang", "phú quốc", "vũng tàu", "cần thơ",
+          "hải phòng", "tp hcm", "tphcm", "hồ chí minh", "quảng ninh", "hạ long", "sa pa", "sapa", "quy nhơn", "biên hòa"}
 CAMEL = re.compile(r"\b([A-Z][a-z]+[A-Z][A-Za-z]+|[A-Z]{2,}[a-z][A-Za-z]*)\b")
 
 
+def _capital_run(rest: str) -> str | None:
+    words, lower_skipped = [], 0
+    for raw in rest.split():
+        w = raw.strip(",.;:!?()“”\"'")
+        if not w:
+            break
+        if re.fullmatch(r"[QP]\d{1,2}", w):  # "Q3", "P7": a district, not part of the name
+            break
+        if w[:1].isupper() or (words and w[:1].isdigit()):
+            words.append(w)
+            if raw[-1:] in ",.;:!?)”\"'" or len(words) == 6:
+                break
+            continue
+        if words or w.lower() in _STOPS or lower_skipped == 3:
+            break
+        lower_skipped += 1  # "tiệm *bánh* tên …", "quán *cà phê* …": what it is, before its name
+    name = " ".join(words)
+    return name if words and name.lower() not in PLACES and len(name) <= 48 else None
+
+
 def named_brand(prompt: str) -> str | None:
-    """A brand the prompt names ("tên Mộc Trà", "StockPilot") — never the whole sentence as a name."""
-    if m := NAMED.search(prompt or ""):
-        return m.group(1)
-    if m := CAMEL.search(prompt or ""):
+    """The brand the prompt names ("tên Mộc Trà", "quán cà phê Gác Nhỏ", "StockPilot"), whole and exact;
+    None when it names none (the B4 form or the brief gives it then)."""
+    text = prompt or ""
+    if m := _QUOTED.search(text):
+        return m.group(1).strip()
+    for m in _INTRO.finditer(text):
+        if name := _capital_run(text[m.end():]):
+            # "Tiệm Bánh Nhà Bơ": the capitalised intro word belongs to the name
+            intro = m.group(0)
+            return f"{intro} {name}" if intro[:1].isupper() and " " not in intro.strip() and intro.lower() != "tên" else name
+    if m := CAMEL.search(text):
         return m.group(1)
     return None
+
+
+def site_name(state: PipelineState) -> str:
+    """The name of the site for the tab title, DESIGN.md and PRODUCT.md: the brand the user gave (brief,
+    B4 form, prompt), else a short title of the project — never the opening of the prompt cut mid-sentence."""
+    return ((state.brief or {}).get("brand") or (state.real_content or {}).get("brand")
+            or named_brand(state.raw_prompt or "") or project_title(state.raw_prompt or "Dự án", limit=40).rstrip("…"))
 
 
 def _brand(title: str) -> str:
@@ -328,11 +374,12 @@ def _home_parts(state: PipelineState) -> dict[str, str]:
 
 
 def footer_links(state: PipelineState, cta: str, en: bool) -> list[tuple[str, str]]:
-    """The shop footer's help links that lead somewhere: FAQ, the order form, the contact page. Policy pages
-    (shipping, returns, privacy, terms) are not built yet, so they are not listed."""
+    """The shop footer's help links that lead somewhere: FAQ, the order form, the contact page, and the policy
+    page every site has (/chinh-sach: how visitors' details are kept, plus the owner's delivery / return policy)."""
     by_kind, routes = _home_parts(state), state.page_routes
     links = [("FAQ" if en else "Câu hỏi thường gặp", f"/#{by_kind['accordion']}" if "accordion" in by_kind else ""),
-             (cta, ORDER_ANCHOR), ("Contact" if en else "Liên hệ", routes.get("contact", ""))]
+             (cta, ORDER_ANCHOR), ("Contact" if en else "Liên hệ", routes.get("contact", "")),
+             ("Policies" if en else "Chính sách", "/chinh-sach")]
     return [(label, href) for label, href in links if href]
 
 
@@ -413,6 +460,11 @@ def owned_clone_copy(copy: PageCopy, content: dict) -> PageCopy:
 
 def build_copy(state: PipelineState) -> PageCopy:
     copy = _build_copy(state)
+    from chromaswarm.developer.app_pages import format_price  # local: app_pages stays free of content at import
+    def tidy(i: Item) -> Item:  # one price format; a note starts with a capital ("đặt trước 1 ngày" as typed)
+        return i.model_copy(update={"price": format_price(i.price), "note": i.note[:1].upper() + i.note[1:]})
+    copy = copy.model_copy(update={"items": [tidy(i) for i in copy.items], "cards": [tidy(i) for i in copy.cards]})
+    copy = item_photos(state, copy)
     real = state.real_content or {}
     # The main button opens a real order / booking / contact form, built from the page's own list
     # and the contact line the owner typed (its phone / Zalo / email become the fallback channels).
@@ -422,7 +474,9 @@ def build_copy(state: PipelineState) -> PageCopy:
     if copy.shop and (route := state.page_routes.get("cart")):
         spec = spec.model_copy(update={"cart": route})
     extra = {"footer_links": footer_links(state, copy.cta, copy.lang != "vi")} if copy.shop else {}
-    return copy.model_copy(update={"order": spec, "routes": dict(state.page_routes), **_in_page_links(state), **extra})
+    from chromaswarm.developer.site import site_info
+    site = site_info(copy, real).model_dump()
+    return copy.model_copy(update={"order": spec, "routes": dict(state.page_routes), "site": site, **_in_page_links(state), **extra})
 
 
 def _in_page_links(state: PipelineState) -> dict:
@@ -518,6 +572,26 @@ def _build_copy(state: PipelineState) -> PageCopy:
     return copy
 
 
+def item_photos(state: PipelineState, copy: PageCopy) -> PageCopy:
+    """Curated stock photos go to the items they show (photos.item_photos), not by position: a page about
+    sourdough never shows cupcakes on the sourdough card, and the hero photo is not repeated on a card.
+    The user's own photos and the photo bot's (checked by eye for this brief) are left as they are."""
+    if not copy.items or state.selected_page == "clone":
+        return copy
+    from chromaswarm.developer.photos import CDN, TOPICS, item_photos as photos_for, topic_of
+    brand = copy.brand
+    topic = topic_of(f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)
+    if not topic or not copy.images or not copy.images[0].startswith(f"{CDN}{TOPICS[topic][1][0]}"):
+        return copy
+    pics = photos_for(topic, [i.name for i in copy.items])
+    items = [i if i.image else i.model_copy(update={"image": pic}) for i, pic in zip(copy.items, pics)]
+    by_name = {i.name: i.image for i in items}
+    cards = [c if c.image or c.name not in by_name else c.model_copy(update={"image": by_name[c.name]}) for c in copy.cards]
+    used = {u.split("?")[0] for u in [copy.images[0], *pics]}
+    spare = [u for u in copy.images[1:] if u.split("?")[0] not in used]
+    return copy.model_copy(update={"items": items, "cards": cards, "spare_images": spare})
+
+
 def guess_category(name: str, categories: list[str]) -> str:
     """The category an item's own name says it is in ("Bánh kem bắp" -> "Bánh kem"); "" when it does not say.
     Never a category handed out in turn: a filter would then show a croissant under "Bánh kem"."""
@@ -551,8 +625,7 @@ def apply_real(copy: PageCopy, real: RealContent, written: bool = False) -> Page
         extra = [f for f in copy.faqs if f[0] not in {q for q, _ in real.faqs}]
         up["faqs"] = (real.faqs + extra)[:max(len(real.faqs), 4)]
     if real.contact:
-        up["footer_line"] = f"{real.contact} · © {copy.brand}"
-        up["contact"] = real.contact
+        up["contact"] = real.contact  # shown as its own lines in the footer, never run into the © line
     if not written:
         if real.offer:
             up["subhead"] = real.offer[:1].upper() + real.offer[1:]

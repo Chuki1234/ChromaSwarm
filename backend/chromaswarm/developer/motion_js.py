@@ -79,7 +79,10 @@ export function Motion() {
         for (const [id, list] of Object.entries(effects)) {
           const sec = document.querySelector<HTMLElement>(`[data-swarm-section="${id}"]`);
           if (!sec) continue;
-          if (list.includes("stagger") || list.includes("reveal")) {
+          // Already on screen at load (the hero): never hidden to be revealed, so the first screen is never blank
+          // while the animation library loads on a slow phone.
+          const onScreen = sec.getBoundingClientRect().top < window.innerHeight * 0.85;
+          if ((list.includes("stagger") || list.includes("reveal")) && !onScreen) {
             const items = sec.querySelectorAll(list.includes("stagger") ? ".card, .product, .plan, .kpi, article, li" : ".container > *");
             if (items.length) {
               gsap.from(items, { y: 24, autoAlpha: 0, duration: 0.6, ease: "power2.out", stagger: 0.08, clearProps: "all",

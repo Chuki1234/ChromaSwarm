@@ -30,7 +30,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from chromaswarm.agents.chat import LLMChat, RuleChat
 from chromaswarm.agents.consultant import RuleBasedConsultant
-from chromaswarm.agents.llm import LLMConfig, OpenAICompatChat
+from chromaswarm.agents.llm import LLMConfig, OpenAICompatChat, provider_down
 from chromaswarm.agents.llm_consultant import LLMConsultant
 from chromaswarm.build.runtime import LocalBuildRuntime
 from chromaswarm.agents.brief import build_brief_reader
@@ -135,6 +135,8 @@ def to_message(snap: dict) -> dict:
         "tools": sorted(tools_for(p.step)),
         "clarity_score": p.pillars.clarity_score,
         "running": snap["question"] is None and not snap["finished"],
+        # The AI provider refused (402 credit used up / 401 bad key): the Studio says the page is built by the rules
+        "ai_down": provider_down(),
     }
 
 

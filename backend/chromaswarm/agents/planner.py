@@ -352,7 +352,8 @@ def design_inputs(state: PipelineState, project_name: str, dna: StyleDNA | None 
         project_name=project_name, page=page, theme=theme, layout=Layout(p.layout),
         surface=Surface(p.surface) if p.surface in {x.value for x in Surface} else Surface.FLAT, density=Density(p.margins),
         mode=mode, seed_color=seed, exact_accent=user_seed,
-        brand_actions=bool(brief_accent and seed == brief_accent), page_kind="app" if state.selected_page in APP_PAGES else "landing",
+        # A colour the user chose is for the main buttons too ("nâu như vỏ bánh mì" must not end on a near-black button)
+        brand_actions=bool(user_seed or (brief_accent and seed == brief_accent)), page_kind="app" if state.selected_page in APP_PAGES else "landing",
         base_font_px=base_font_for(p.scope or ""), persona=p.scope or "", primary_cta=extract_cta(p.scope or "") or "",
         motion_effects=effects, style_dna=dna,
         heading_font=clone.heading_font if clone else (state.brief or {}).get("heading_font"),

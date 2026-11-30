@@ -76,6 +76,13 @@ def fields(domain: Domain | None, pack: dict | None = None) -> list[Field]:
         Field(key="reviews", label="Lời khách thật (mỗi dòng: lời khách | tên khách)", placeholder=ex["reviews"]),
         Field(key="faqs", label="Câu khách hay hỏi (mỗi dòng: câu hỏi | trả lời)", placeholder=ex["faqs"]),
         Field(key="contact", label="Liên hệ (địa chỉ, giờ mở cửa, hotline, email)", rows=1, placeholder=ex["contact"]),
+        Field(key="social", label="Trang mạng xã hội (mỗi dòng một link)", rows=2,
+              placeholder="facebook.com/tentiem\ninstagram.com/tentiem"),
+        *([Field(key="bank", label="Nhận chuyển khoản (ngân hàng | số tài khoản | tên chủ tài khoản) — để hiện mã VietQR", rows=1,
+                 placeholder="Vietcombank | 0123456789 | NGUYEN VAN A"),
+           Field(key="policy", label="Chính sách giao hàng, đổi trả (mỗi dòng: tên | nội dung)", rows=2,
+                 placeholder="Giao hàng | Nội thành trong ngày, phí theo khoảng cách\nĐổi trả | Đổi trong 24 giờ nếu bánh lỗi")]
+          if d in (Domain.ECOMMERCE, Domain.BOOKING) else []),
     ]
 
 
@@ -94,6 +101,9 @@ class RealContent(BaseModel):
     reviews: list[tuple[str, str]] = []
     faqs: list[tuple[str, str]] = []
     contact: str = ""
+    social: list[str] = []  # the owner's own pages: https links to known networks only
+    bank: tuple[str, str, str] | None = None  # (bank, account number, holder) for the VietQR code
+    policy: list[tuple[str, str]] = []  # (title, text) in the owner's words: the policy page shows only these
 
     def given(self) -> list[str]:
         """Vietnamese names of what the user gave, for the B4 notice and PRODUCT.md."""
@@ -108,7 +118,28 @@ class RealContent(BaseModel):
 
 
 LIMITS = {"offer": 220, "part": 120, "contact": 160}
-MAX = {"different": 6, "items": 8, "numbers": 4, "reviews": 3, "faqs": 8}
+MAX = {"different": 6, "items": 8, "numbers": 4, "reviews": 3, "faqs": 8, "policy": 6}
+SOCIAL = re.compile(r"^(?:https?://)?(?:www\.|m\.)?((?:facebook|fb|instagram|tiktok|youtube|zalo|shopee|threads)\.(?:com|me|vn)/[\w.@/-]{1,80})$", re.I)
+
+
+def _social(text) -> list[str]:
+    """Links to the owner's pages on known networks, as https URLs; anything else is dropped (no free links)."""
+    out = []
+    for ln in _lines(text)[:6]:
+        if m := SOCIAL.match(ln.strip()):
+            out.append("https://" + m.group(1))
+    return out
+
+
+def _bank(text) -> tuple[str, str, str] | None:
+    """"Vietcombank | 0123456789 | NGUYEN VAN A" -> the three parts; None unless the account number looks like one."""
+    if not isinstance(text, str) or "|" not in text:
+        return None
+    bank, acc, holder = _parts(text.strip(), 3)
+    acc = re.sub(r"[\s.-]", "", acc)
+    if not bank or not re.fullmatch(r"\d{6,19}", acc):
+        return None
+    return bank[:40], acc, holder.upper()[:50]
 _SPLIT = re.compile(r"\s*\|\s*|\t+")
 _PRICE = re.compile(r"(\d[\d.,]*\s*(?:₫|đ|vnđ|vnd|k|nghìn|ngàn|triệu|tr)(?!\w)(?:\s*/\s*\w+)?|miễn phí|liên hệ|\$\s?\d[\d.,]*)", re.I)
 
@@ -167,4 +198,7 @@ def parse(texts: dict | None) -> RealContent:
         reviews=[(q, who) for q, who in _pairs(t.get("reviews"), "reviews")],
         faqs=[(q, a) for q, a in _pairs(t.get("faqs"), "faqs") if a],
         contact=_clean(t.get("contact"), LIMITS["contact"]),
+        social=_social(t.get("social")),
+        bank=_bank(t.get("bank")),
+        policy=_pairs(t.get("policy"), "policy"),
     )

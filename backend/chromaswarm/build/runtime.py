@@ -25,6 +25,7 @@ from chromaswarm.agents.planner import Section
 from chromaswarm.design.dept import TokenChange, TokenFile, fix_contrast, repair
 from chromaswarm.developer.content import PageCopy, copy_for
 from chromaswarm.developer.order import order_file
+from chromaswarm.developer.site import SiteInfo, site_file
 from chromaswarm.developer.nextjs import routes_file
 from chromaswarm.developer.nextjs import (WorkspaceFile, content_file, heal_file, images_file, match_file, motion_file,
                                          page_file, render_section, scaffold, skeleton, style_file, style_pages,
@@ -351,6 +352,8 @@ class LocalBuildRuntime:
         if copy.order:  # the form the page's main button opens (developer/order.py)
             s.workspace.write(Step.B9_DEVELOP, order_file(copy.order))
             s.workspace.write(Step.B9_DEVELOP, routes_file(copy.routes))
+            if copy.site:
+                s.workspace.write(Step.B9_DEVELOP, site_file(SiteInfo(**copy.site)))
 
     def _write_component(self, s: _Session, section: Section, copy: PageCopy, page: str,
                          keep: list[str] | None = None) -> None:

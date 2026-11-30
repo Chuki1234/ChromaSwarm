@@ -30,7 +30,9 @@ def state(**kw) -> PipelineState:
 @pytest.mark.parametrize("domain", list(Domain))
 def test_every_domain_has_its_own_form(domain):
     fs = fields(domain)
-    assert [f.key for f in fs] == ["offer", "different", "items", "numbers", "reviews", "faqs", "contact"]
+    base = ["offer", "different", "items", "numbers", "reviews", "faqs", "contact", "social"]
+    shop = domain in (Domain.ECOMMERCE, Domain.BOOKING, Domain.OTHER)  # OTHER takes the shop form
+    assert [f.key for f in fs] == base + (["bank", "policy"] if shop else [])
     assert all(f.label and f.placeholder for f in fs)
 
 
@@ -54,7 +56,7 @@ def test_real_content_replaces_the_samples_and_empty_fields_keep_them():
     assert copy.quotes == [("Bàn chắc, giao đúng hẹn", "Chị Hạnh, Thủ Đức")]
     assert copy.faqs[0][0] == "Có giao tỉnh không?" and len(copy.faqs) >= 4
     assert copy.story[0] == ("Gỗ sồi nguyên khối", "không dùng ván ép, kể cả mặt sau ngăn kéo")
-    assert "12 Lê Lợi" in copy.footer_line
+    assert "12 Lê Lợi" in copy.contact and "12 Lê Lợi" not in copy.footer_line  # own lines, not run into the ©
     only_items = build_copy(state(real_content=parse({"items": FORM["items"]}).model_dump()))
     assert only_items.facts == sample.facts and only_items.headline == sample.headline
 
@@ -93,7 +95,8 @@ def test_a_photo_attached_to_a_line_goes_to_that_item_only():
     rc = parse({**FORM, "item_photos": ["", photo, "../../etc/passwd", 7]})
     assert [i.image for i in rc.items] == ["", photo, ""]  # unsafe or non-upload values are dropped
     copy = build_copy(state(real_content=rc.model_dump()))
-    assert copy.items[1].image == "/images/product-image-0123456789ab.jpg" and copy.items[0].image == ""
+    assert copy.items[1].image == "/images/product-image-0123456789ab.jpg"
+    assert "product-image" not in copy.items[0].image  # the other line keeps a stock photo of its own, never this one
     assert parse({"items": FORM["items"], "item_photos": "x"}).items[0].image == ""
     # it is that item's photo only: never repeated on the hero and the other cards
     from chromaswarm.state_machine.pipeline_state import Asset
