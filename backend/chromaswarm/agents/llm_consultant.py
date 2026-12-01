@@ -18,6 +18,7 @@ import json
 import logging
 
 from chromaswarm.agents.consultant import HEX, PILLAR_QUESTIONS, RuleBasedConsultant, merge_color, named_color
+from chromaswarm.agents.layout_library import STYLES
 from chromaswarm.agents.llm import JSONChat, LLMError
 from chromaswarm.engines.design_spec import Philosophy
 from chromaswarm.engines.palette import Mode
@@ -99,6 +100,8 @@ class LLMConsultant(RuleBasedConsultant):
 
     def _interpret_choice(self, pillar: str, answer: str) -> str | None:
         allowed = _choices(pillar)
+        if pillar == "layout":  # a named style said in the user's own way ("xếp như mấy trang ảnh cao thấp so le")
+            allowed |= {s.id: f"{s.name}: {s.vi}" for s in STYLES.values()}
         question = PILLAR_QUESTIONS[pillar][0]
         system = (f"{BASE_RULES}\nCâu hỏi đã hỏi: {question}\n"
                   f"Các lựa chọn hợp lệ: {json.dumps(allowed, ensure_ascii=False)}\n"

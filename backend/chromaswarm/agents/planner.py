@@ -12,6 +12,7 @@ import re
 from pydantic import BaseModel
 
 from chromaswarm.agents.consultant import base_font_for, extract_cta, split_color
+from chromaswarm.agents.layout_library import intent_line, restyle, rules_for
 from chromaswarm.developer.i18n import page_lang
 from chromaswarm.developer.motion_js import SCENE_HEROES, wants_3d
 from chromaswarm.engines.design_spec import DesignInputs, DesignSpec
@@ -231,9 +232,11 @@ def page_sections(state: PipelineState) -> list[Section]:
         sections = sections_from_brief(brief, Layout(state.pillars.layout), theme, surface)
     else:
         sections = sections_for(state.selected_page or "", Layout(state.pillars.layout), theme, surface)
+    if state.selected_page in ("landing", "home"):  # the named layout style, if the user chose one
+        sections = restyle(sections, state.pillars.layout_style, keep_order=listed and first_page, swaps=BRIEF_SECTIONS)
     # A Three.js scene behind an open hero: asked for in the prompt, or the precision-tech theme.
     hero = next((s for s in sections if s.id == "hero" and s.structure in SCENE_HEROES), None)
-    if hero and (wants_3d(state.raw_prompt or "") or theme is Theme.PRECISION_TECH):
+    if hero and "3D scene" not in (hero.effect or "") and (wants_3d(state.raw_prompt or "") or theme is Theme.PRECISION_TECH):
         hero.effect = f"{hero.effect or 'subtle entrance reveal'} + 3D scene (Three.js) behind the headline"
     return sections
 
@@ -366,8 +369,8 @@ def design_inputs(state: PipelineState, project_name: str, dna: StyleDNA | None 
         clone_level=("full" if clone.owned else "structure") if clone else None,
         content_width=clone.content_width if clone else None,
         font_sources=clone.fonts if clone else [],
-        lang=page_lang(state),
-        extra_rules=[f"User feedback (B7): {f}" for f in state.plan_feedback],
+        lang=page_lang(state), layout_style=p.layout_style or None,
+        extra_rules=rules_for(p.layout_style) + [f"User feedback (B7): {f}" for f in state.plan_feedback],
     )
 
 
@@ -448,6 +451,7 @@ def design_intent(state: PipelineState, sections: list[Section]) -> list[str]:
     states = [f"  - `{s.id}`: {STATEFUL[s.structure]}" for s in sections if s.structure in STATEFUL]
     return ["## 0. Ý đồ thiết kế (trước khi viết code)", "",
             f"- **Hành động chính duy nhất:** “{action}”. Chỉ nút này tô màu nhấn; mọi hành động khác là nút phụ.",
+            *intent_line(state.pillars.layout_style),
             f"- **Khách hàng:** {brief.get('audience') or state.pillars.scope or '—'}",
             "- **Thứ tự mắt nhìn:**", *[f"  {o}" for o in order],
             "- **Trạng thái phải có:**", *(states or ["  - (trang tĩnh, không có form hay bộ lọc)"]),

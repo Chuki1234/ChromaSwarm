@@ -272,6 +272,8 @@
       const ragged = [], byParent = new Map();
       for (const card of document.querySelectorAll("[data-swarm-role=card]")) {
         if (!visible(card) || inHScroller(card)) continue;
+        const cell = getComputedStyle(card);
+        if (/^span [2-9]/.test(cell.gridRowStart) || /^span [2-9]/.test(cell.gridRowEnd)) continue;  // a lead tile spans rows on purpose
         if (!byParent.has(card.parentElement)) byParent.set(card.parentElement, []);
         byParent.get(card.parentElement).push(card);
       }
@@ -304,6 +306,8 @@
       const stops = [], step = innerHeight * 0.8;
       const sticky = [...document.querySelectorAll("body *")].filter(el => {
         const p = getComputedStyle(el).position;
+        // a sticky column beside its text (a cell of a grid inside a section) covers nothing
+        if (p === "sticky" && el.parentElement?.closest("[data-swarm-section]") && getComputedStyle(el.parentElement).display === "grid") return false;
         return (p === "sticky" || p === "fixed") && visible(el) && el.getBoundingClientRect().top <= 1;
       });
       scrollTo({ top: 0, behavior: "instant" });
@@ -312,6 +316,8 @@
         await new Promise(r => setTimeout(r, 120));
         for (const el of sticky) {
           const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+          if (cs.position === "fixed" && r.width <= innerWidth * 0.3 && r.left <= 1 && document.body.getBoundingClientRect().width
+              - parseFloat(getComputedStyle(document.body).paddingLeft) <= innerWidth - r.width + 1) continue;
           stops.push({ selector: cssPath(el), y: Math.round(scrollY), top: Math.round(r.top), h: Math.round(r.height),
             bg_alpha: rgba(cs.backgroundColor)[3], blur: cs.backdropFilter !== "none" });
         }

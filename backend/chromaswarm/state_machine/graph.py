@@ -38,6 +38,7 @@ from chromaswarm.agents.consultant import (
     surface_in_text,
     surface_question,
 )
+from chromaswarm.agents.layout_library import MORE_NOTE, STYLES, layout_changes, layout_options, style_in_text
 from chromaswarm.agents.planner import (CLONE_PAGE, Section, design_inputs, design_intent, page_sections, render_plan_md,
                                         render_product_md)
 from urllib.parse import urlparse
@@ -128,7 +129,7 @@ class Deps(BaseModel):
 
 
 PILLAR_LABELS = {"theme": "Phong cách", "layout": "Bố cục", "color": "Màu sắc", "margins": "Khoảng cách",
-                 "surface": "Chất liệu"}
+                 "surface": "Chất liệu", "layout_style": "Kiểu bố cục"}
 
 
 def feedback_notice(changes: dict[str, str]) -> str:
@@ -136,6 +137,8 @@ def feedback_notice(changes: dict[str, str]) -> str:
         return ("Đã ghi góp ý vào DESIGN.md (mục quy tắc) để đội Dev làm theo. "
                 "Các lựa chọn phong cách, bố cục, màu và khoảng cách giữ nguyên.")
     labels = {o.value: o.label for q in [*PILLAR_QUESTIONS.values(), SURFACE_QUESTION] for o in q[1]}
+    labels |= {s.id: s.name for s in STYLES.values()}
+    changes = {k: v for k, v in changes.items() if v or k != "layout_style"} or {"layout_style": "không dùng"}
 
     def show(pillar: str, value: str) -> str:
         if pillar == "color":
@@ -164,6 +167,9 @@ def prefill_from_brief(p, brief) -> list[str]:
     """Pillars the brief answers in the user's own words; returns what was filled (for the notice)."""
     labels = {o.value: o.label for q in PILLAR_QUESTIONS.values() for o in q[1]}
     filled: list[str] = []
+    if not p.pillars.layout and (named := style_in_text(p.raw_prompt or "")):  # "bố cục Bento Grid" in the prompt
+        set_layout(p, named)
+        filled.append(f"{PILLAR_LABELS['layout_style']} “{STYLES[named].name}”")
     for pillar in ("theme", "layout", "margins"):
         value = getattr(brief, pillar)
         if value and not getattr(p.pillars, pillar):
@@ -182,9 +188,19 @@ def prefill_from_brief(p, brief) -> list[str]:
     return filled
 
 
+def set_layout(p, value: str) -> None:
+    for key, v in layout_changes(value, p.pillars.surface).items():
+        setattr(p.pillars, key, v or None)
+
+
 def feedback_changes(agent, fb: str, pillars: Pillars) -> dict[str, str]:
-    """Pillar changes from B7/B12 feedback, plus a material named explicitly ('đổi sang kính mờ')."""
+    """Pillar changes from B7/B12 feedback, plus a material or a layout style named explicitly."""
     changes = agent.interpret_feedback(fb, pillars)
+    if named := style_in_text(fb):  # "đổi sang bố cục Swiss Grid"
+        changes |= layout_changes(named, pillars.surface)
+        changes = {k: v for k, v in changes.items() if k not in ("layout", "layout_style") or v != getattr(pillars, k)}
+    elif "layout" in changes and pillars.layout_style:
+        changes["layout_style"] = ""  # back to one of the three general directions
     if (surface := surface_in_text(fb)) and surface != (pillars.surface or "flat"):
         changes["surface"] = surface
     return changes
@@ -596,18 +612,28 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 p.pillars.surface = value
                 return {"pipeline": p, "notice": None}
         pillar = p.pillars.next_question()
+        if pillar == "layout" and p.mode is not BuildMode.CLONE and (named := style_in_text(p.raw_prompt or "")):
+            set_layout(p, named)  # already named in the first message: not asked again
+            return {"pipeline": p, "notice": state.notice}
         q = agent.pillar_question(pillar)
         if pillar == "scope" and p.scope_draft:  # half of it is known: ask only the other half
             q.text = (f"Mình đã có: “{p.scope_draft}”. Bạn cho mình biết thêm {scope_gap(p.scope_draft)} nhé?")
+        if pillar == "layout" and p.mode is not BuildMode.CLONE:
+            q.options = q.options + layout_options(p.domain)
+            q.text += MORE_NOTE
         q.note = state.notice
         answer = interrupt(q.model_dump())
         if isinstance(answer, dict) and answer.get("revise") in Pillars.ORDERED_FIELDS:
             # Creative chat: change a pillar answered earlier; the pending question stays.
             target = answer["revise"]
-            value = agent.interpret(target, str(answer.get("text") or ""))
+            text = str(answer.get("text") or "")
+            value = (style_in_text(text, answering=True) if target == "layout" else None) or agent.interpret(target, text)
             if value is None:
                 return {"pipeline": p, "notice": "Mình chưa hiểu rõ điều bạn muốn đổi, bạn nói cụ thể hơn nhé."}
-            setattr(p.pillars, target, value)
+            if target == "layout":
+                set_layout(p, value)
+            else:
+                setattr(p.pillars, target, value)
             if p.can_advance():
                 p.advance()
             return {"pipeline": p, "notice": f"Đã đổi {PILLAR_LABELS.get(target, 'đối tượng & CTA')}."}
@@ -622,12 +648,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 return {"pipeline": p, "notice": f"Mình đã ghi lại: “{combined}”. Chỉ còn thiếu {scope_gap(combined)}."}
             p.scope_draft = None
         else:
-            value = agent.interpret(pillar, str(answer))
+            value = (style_in_text(str(answer), answering=True) if pillar == "layout" else None) or \
+                agent.interpret(pillar, str(answer))
             if pillar == "color" and value and len(value.split()) == 1 and (p.brief or {}).get("accent"):
                 value = f"{value} {p.brief['accent']}"  # tone from this answer + the colour named in the prompt
         if value is None:
             return {"pipeline": p, "notice": "Mình chưa hiểu rõ câu trả lời — bạn chọn một phương án hoặc mô tả cụ thể hơn nhé."}
-        setattr(p.pillars, pillar, value)
+        if pillar == "layout":
+            set_layout(p, value)
+        else:
+            setattr(p.pillars, pillar, value)
         if p.can_advance():
             p.advance()
         return {"pipeline": p, "notice": None}
@@ -814,7 +844,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": "Bạn ghi rõ điều muốn đổi giúp mình nhé (ví dụ: đổi sang tông tối)."}
         changes = feedback_changes(agent, fb, p.pillars)
         for pillar, value in changes.items():
-            setattr(p.pillars, pillar, value)
+            setattr(p.pillars, pillar, value or None)
         p.plan_feedback.append(fb)
         p.request_plan_changes()
         return {"pipeline": p, "notice": feedback_notice(changes)}
@@ -1323,7 +1353,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": "Bạn ghi rõ điều muốn tinh chỉnh trong Studio giúp mình nhé (ví dụ: đổi sang tông tối)."}
         changes = feedback_changes(agent, fb, p.pillars)
         for pillar, value in changes.items():
-            setattr(p.pillars, pillar, value)
+            setattr(p.pillars, pillar, value or None)
         p.plan_feedback.append(fb)
         p.refine_current_page()
         return {"pipeline": p, "notice": feedback_notice(changes)}

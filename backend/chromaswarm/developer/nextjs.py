@@ -22,6 +22,7 @@ from chromaswarm.agents.planner import Section
 from chromaswarm.clone.fonts import google_css_url
 from chromaswarm.developer.i18n import localize_code, localize_value
 from chromaswarm.developer.content import PageCopy, guess_category
+from chromaswarm.developer.layouts import layout_css
 from chromaswarm.developer.surfaces import surface_css
 from chromaswarm.developer.measured import measurable, render_measured
 from chromaswarm.engines.design_spec import DesignSpec
@@ -141,6 +142,7 @@ def scaffold(project: str, spec: DesignSpec, photos: list[str] | None = None) ->
 import "./tokens.css";
 import "./base.css";
 import "./surface.css";
+import "./layout.css";
 import "./motion.css";
 import "./match.css";
 import "./style.css";
@@ -177,6 +179,7 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
 '''),
         WorkspaceFile(path="app/base.css", content=BASE_CSS),
         WorkspaceFile(path="app/surface.css", content=surface_css(spec.inputs.surface)),
+        WorkspaceFile(path="app/layout.css", content=layout_css(spec.inputs.layout_style)),
         heal_file([]),
         motion_file([]),
         match_file(""),
@@ -1482,6 +1485,8 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 .faq-q:hover, .faq-q[aria-expanded="true"] { color: var(--action-ink); }
 .faq-q > span:last-child { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px;
   border: 1px solid var(--border-subtle); font-size: 1.125rem; line-height: 1; }
+.faq-q:hover > span:last-child { border-color: currentColor; background: var(--bg-surface); }
+.s-alt .faq-q:hover > span:last-child { background: var(--bg-primary); }
 .faq-a { padding: 0 44px 24px 0; max-width: 62ch; color: var(--text-secondary); }
 .s-band { background: var(--text-primary); color: var(--bg-primary); }  /* neutral: the accent is for actions only */
 .band { display: grid; gap: 32px; }

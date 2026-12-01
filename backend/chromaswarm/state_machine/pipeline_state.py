@@ -76,6 +76,9 @@ class Pillars(BaseModel):
     # Optional material (presets.Surface), asked right after the theme. Not one of the 5 pillars:
     # it never counts toward the Clarity Score and defaults to the theme's own flat surfaces.
     surface: str | None = None
+    # Optional named layout style (agents/layout_library.STYLES) on top of `layout`; set only when the user
+    # names or picks one. Like the material, it never counts toward the Clarity Score.
+    layout_style: str | None = None
 
     ORDERED_FIELDS: ClassVar[tuple[str, ...]] = ("theme", "layout", "color", "margins", "scope")
 

@@ -53,7 +53,7 @@ a.card:hover, article.card:hover { border-color: var(--glass-edge); box-shadow: 
 /* The signature: copy on a dark frosted panel floating over the photo. */
 .s-hero-overlay .hero-copy-panel { max-width: 50rem; padding: clamp(24px, 4vw, 48px); border-radius: var(--radius-lg);
   background: color-mix(in srgb, oklch(0.18 0.01 260) 42%, transparent);
-  border: 1px solid oklch(1 0 0 / 0.22); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.30), 0 24px 48px oklch(0 0 0 / 0.25);
+  border: 1px solid oklch(1 0 0 / 0.22); box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.30), 0 24px 48px oklch(0 0 0 / 0.08);
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
 .s-hero-overlay .hero-scrim { opacity: 0.6; }
 .s-band { margin-inline: var(--gutter); border-radius: var(--radius-lg); }
