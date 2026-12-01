@@ -3,6 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { PipelineState } from "@/components/pipeline-console";
 import { loadDraft, saveDraft } from "@/components/clone-history";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card } from "@/components/ui/card";
+import { ChatComposer } from "@/components/chat-composer";
 
 export type Option = { value: string; label: string; hint: string };
 export type Question = {
@@ -17,28 +25,24 @@ export type Question = {
 };
 export type Answer = { value: unknown; label: string };
 
+import { type AttachmentTools } from "@/components/attachments";
+
 type Props = {
   question: Question;
   notice: string | null;
   state: PipelineState;
   busy: boolean;
   onAnswer: (a: Answer) => void;
+  attachments?: AttachmentTools;
   chatMode?: boolean; // Creative mode: free text goes through the chat bar instead of per-card inputs
 };
-
-const input =
-  "w-full rounded-xl border border-line-strong bg-elevated px-4 py-3 text-sm outline-none transition-colors duration-200 placeholder:text-fg-3 focus-visible:border-accent";
-const primaryBtn =
-  "h-12 rounded-lg bg-accent px-6 text-sm font-medium text-accent-fg transition-[filter,transform] duration-200 hover:brightness-110 active:scale-[0.98] disabled:opacity-50";
-const secondaryBtn =
-  "h-12 rounded-lg border border-line px-6 text-sm font-medium text-fg-2 transition-colors duration-200 hover:border-fg-3 hover:text-fg active:scale-[0.98] disabled:opacity-50";
 
 const PLACEHOLDERS: Record<string, string> = {
   raw_prompt: "Ví dụ: Mình muốn làm web bán đồ nội thất tối giản",
   scope: "Ví dụ: Người 30–45 tuổi, xem trên điện thoại; muốn họ bấm “Đặt lịch xem showroom”",
 };
 
-export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatMode = false }: Props) {
+export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatMode = false, attachments }: Props) {
   return (
     <div className="flex flex-col gap-6" data-swarm-section="question">
       {(notice || q.note) && (
@@ -47,10 +51,10 @@ export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatM
       <p className="max-w-[72ch] whitespace-pre-line text-lg leading-relaxed">{q.text}</p>
       {(q.kind === "choice" || q.kind === "mode") && <Choice q={q} busy={busy} onAnswer={onAnswer} hideFreeText={chatMode} />}
       {q.kind === "text" && !chatMode && <FreeText busy={busy} onAnswer={onAnswer} placeholder={PLACEHOLDERS[q.key]} />}
-      {q.kind === "clone_source" && <CloneSource busy={busy} onAnswer={onAnswer} />}
+      {q.kind === "clone_source" && <CloneSource busy={busy} onAnswer={onAnswer} attachments={attachments} />}
       {q.kind === "recommend_url" && <RecommendUrl busy={busy} onAnswer={onAnswer} />}
       {q.kind === "assets" && <Assets busy={busy} onAnswer={onAnswer} />}
-      {q.kind === "clone_content" && <CloneContent q={q} busy={busy} onAnswer={onAnswer} />}
+      {q.kind === "clone_content" && <CloneContent q={q} busy={busy} onAnswer={onAnswer} attachments={attachments} />}
       {q.kind === "approval" && <Approval state={state} busy={busy} onAnswer={onAnswer} />}
       {q.kind === "handover" && <Handover q={q} state={state} busy={busy} onAnswer={onAnswer} />}
     </div>
@@ -62,25 +66,25 @@ function Choice({ q, busy, onAnswer, hideFreeText = false }: { q: Question; busy
     <div className="flex flex-col gap-4">
       <div className="grid gap-3 sm:grid-cols-2">
         {q.options.map((o) => (
-          <button
+          <Button variant="choice"
             key={o.value}
             type="button"
             disabled={busy}
             data-swarm-id={`option-${o.value}`}
             data-swarm-role="button"
             onClick={() => onAnswer({ value: o.value, label: o.label })}
-            className="group flex flex-col items-start gap-1 rounded-2xl border border-line bg-elevated p-4 text-left shadow-card transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:shadow-float focus-visible:border-accent active:scale-[0.98] disabled:opacity-50"
+            className="group flex-col items-start gap-1 p-4 hover:-translate-y-0.5 active:scale-[0.98]"
           >
-            <span className="flex items-center gap-2 text-sm font-medium">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
               {o.label}
               {q.recommended === o.value && (
-                <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                <span className="whitespace-nowrap rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
                   Nên làm trước
                 </span>
               )}
             </span>
             {o.hint && <span className="text-xs text-fg-3">{o.hint}</span>}
-          </button>
+          </Button>
         ))}
       </div>
       {q.allow_free_text && !hideFreeText && <FreeText busy={busy} onAnswer={onAnswer} placeholder="Hoặc mô tả bằng lời của bạn…" />}
@@ -98,10 +102,10 @@ function FreeText({ busy, onAnswer, placeholder }: { busy: boolean; onAnswer: Pr
         if (text.trim()) onAnswer({ value: text.trim(), label: text.trim() });
       }}
     >
-      <label htmlFor="free-text" className="sr-only">
+      <Label htmlFor="free-text" className="sr-only">
         Câu trả lời
-      </label>
-      <input
+      </Label>
+      <Input
         id="free-text"
         autoFocus
         value={text}
@@ -109,11 +113,11 @@ function FreeText({ busy, onAnswer, placeholder }: { busy: boolean; onAnswer: Pr
         placeholder={placeholder ?? "Ví dụ: Mình muốn làm web bán đồ nội thất tối giản"}
         data-swarm-id="free-text-input"
         data-swarm-role="input"
-        className={`${input} h-12 flex-1 py-0`}
+        className="h-12 flex-1"
       />
-      <button type="submit" disabled={busy || !text.trim()} data-swarm-id="send-answer" data-swarm-role="button" className={primaryBtn}>
+      <Button type="submit" disabled={busy || !text.trim()} data-swarm-id="send-answer" data-swarm-role="button" size="lg">
         Gửi
-      </button>
+      </Button>
     </form>
   );
 }
@@ -122,16 +126,16 @@ function RecommendUrl({ busy, onAnswer }: { busy: boolean; onAnswer: Props["onAn
   const [url, setUrl] = useState("");
   return (
     <div className="flex flex-col gap-3 sm:flex-row">
-      <label htmlFor="ref-url" className="sr-only">
+      <Label htmlFor="ref-url" className="sr-only">
         Link trang tham khảo
-      </label>
-      <input id="ref-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" className={`${input} h-12 flex-1 py-0`} />
-      <button type="button" disabled={busy || !url.trim()} onClick={() => onAnswer({ value: url.trim(), label: url.trim() })} className={primaryBtn}>
+      </Label>
+      <Input id="ref-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" className="h-12 flex-1" />
+      <Button type="button" disabled={busy || !url.trim()} onClick={() => onAnswer({ value: url.trim(), label: url.trim() })} size="lg">
         Gửi link
-      </button>
-      <button type="button" disabled={busy} onClick={() => onAnswer({ value: "", label: "Không có link" })} className={secondaryBtn}>
+      </Button>
+      <Button type="button" disabled={busy} onClick={() => onAnswer({ value: "", label: "Không có link" })} variant="outline" size="lg">
         Không có link
-      </button>
+      </Button>
     </div>
   );
 }
@@ -152,23 +156,23 @@ function Assets({ busy, onAnswer }: { busy: boolean; onAnswer: Props["onAnswer"]
   };
   return (
     <div className="flex flex-col gap-4">
-      <label className="flex flex-col gap-2 text-sm">
+      <Label className="flex flex-col gap-2 text-sm">
         <span className="text-fg-2">Tài nguyên (mỗi dòng một mục: logo, ảnh, slogan, bảng giá…)</span>
-        <textarea value={items} onChange={(e) => setItems(e.target.value)} rows={4} className={input} placeholder={"logo.svg\nSlogan: Nội thất gỗ sồi, làm thủ công tại Đà Lạt"} />
-      </label>
+        <Textarea value={items} onChange={(e) => setItems(e.target.value)} rows={4} placeholder={"logo.svg\nSlogan: Nội thất gỗ sồi, làm thủ công tại Đà Lạt"} />
+      </Label>
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="flex flex-col gap-2 text-sm">
+        <Label className="flex flex-col gap-2 text-sm">
           <span className="text-fg-2">Ảnh chụp trang mẫu (tên file)</span>
-          <input value={shot} onChange={(e) => setShot(e.target.value)} className={input} placeholder="reference.png" />
-        </label>
-        <label className="flex flex-col gap-2 text-sm">
+          <Input value={shot} onChange={(e) => setShot(e.target.value)} placeholder="reference.png" />
+        </Label>
+        <Label className="flex flex-col gap-2 text-sm">
           <span className="text-fg-2">Link trang mẫu</span>
-          <input value={url} onChange={(e) => setUrl(e.target.value)} className={input} placeholder="https://…" />
-        </label>
+          <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
+        </Label>
       </div>
-      <button type="button" disabled={busy} onClick={submit} data-swarm-id="assets-done" data-swarm-role="button" className={`${primaryBtn} self-start`}>
+      <Button type="button" disabled={busy} onClick={submit} data-swarm-id="assets-done" data-swarm-role="button" size="lg" className="self-start">
         Đã gửi đủ
-      </button>
+      </Button>
     </div>
   );
 }
@@ -181,103 +185,45 @@ const TEXT_FIELDS: { key: string; label: string; rows?: number; placeholder: str
   { key: "email", label: "Email liên hệ", placeholder: "ban@email.com" },
 ];
 
-/** Downscale a photo to at most 2000px on its long side (JPEG), so the answer stays small. */
-function toDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const k = Math.min(1, 2000 / Math.max(img.width, img.height));
-      const c = document.createElement("canvas");
-      c.width = Math.round(img.width * k);
-      c.height = Math.round(img.height * k);
-      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url);
-      resolve(c.toDataURL("image/jpeg", 0.85));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not an image")); };
-    img.src = url;
-  });
-}
-
 /** Clone, B4 (picture/text-led reference): the warning, then the user's own similar photos by slot and words. */
-function CloneContent({ q, busy, onAnswer }: { q: Question; busy: boolean; onAnswer: Props["onAnswer"] }) {
-  const [images, setImages] = useState<Record<string, string[]>>({});
+function CloneContent({ q, busy, onAnswer, attachments }: { q: Question; busy: boolean; onAnswer: Props["onAnswer"]; attachments?: AttachmentTools }) {
   const [texts, setTexts] = useState<Record<string, string>>({});
-  const maxOf = (hint: string) => parseInt(hint, 10) || 1;
-  const add = async (slot: string, files: FileList | null, max: number) => {
-    if (!files) return;
-    const urls = await Promise.all([...files].slice(0, max).map((f) => toDataUrl(f).catch(() => "")));
-    setImages((m) => ({ ...m, [slot]: [...(m[slot] ?? []), ...urls.filter(Boolean)].slice(0, max) }));
-  };
-  const count = Object.values(images).reduce((n, l) => n + l.length, 0);
+  const count = attachments?.files.filter(f => f.kind === "image").length ?? 0;
   const filled = Object.values(texts).filter((v) => v.trim()).length;
   const submit = () => {
-    const list = q.options.flatMap((o) => (images[o.value] ?? []).map((data) => ({ slot: o.value, data })));
-    onAnswer({ value: { images: list, texts }, label: `${count} ảnh, ${filled} mục nội dung của tôi` });
+    onAnswer({ value: { images: [], texts }, label: `${count} ảnh, ${filled} mục nội dung của tôi` });
   };
   return (
     <div className="flex flex-col gap-6" data-swarm-section="clone-content">
       <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">Ảnh của bạn, theo từng chỗ trên trang</h3>
-        {q.options.map((o) => {
-          const max = maxOf(o.hint ?? "1");
-          const got = images[o.value] ?? [];
-          return (
-            <div key={o.value} className="flex flex-col gap-2 rounded-xl border border-line p-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <span className="font-medium">{o.label}</span>
-                <span className="text-xs text-fg-3">{o.hint} · đã chọn {got.length}/{max}</span>
-              </div>
-              {got.length > 0 && (
-                <ul className="flex flex-wrap gap-2" aria-label={`Ảnh đã chọn cho ${o.label}`}>
-                  {got.map((src, i) => (
-                    <li key={i} className="relative">
-                      {/* eslint-disable-next-line @next/next/no-img-element -- a local preview of the chosen file */}
-                      <img src={src} alt={`Ảnh ${i + 1}`} className="size-16 rounded-lg border border-line object-cover" />
-                      <button type="button" aria-label={`Bỏ ảnh ${i + 1}`} disabled={busy}
-                        onClick={() => setImages((m) => ({ ...m, [o.value]: got.filter((_, j) => j !== i) }))}
-                        className="absolute -right-2 -top-2 grid size-6 place-items-center rounded-full border border-line bg-elevated text-xs">×</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {got.length < max && (
-                <label className="self-start">
-                  <span className={`${secondaryBtn} inline-flex cursor-pointer items-center`}>Chọn ảnh</span>
-                  <input type="file" accept="image/*" multiple className="sr-only" disabled={busy}
-                    data-swarm-id={`clone-images-${o.value}`} data-swarm-role="input"
-                    onChange={(e) => { add(o.value, e.target.files, max - got.length); e.target.value = ""; }} />
-                </label>
-              )}
-            </div>
-          );
-        })}
+        <h3 className="text-sm font-medium">Ảnh của bạn</h3>
+        <p className="text-sm text-fg-2">Chọn ảnh bằng nút Đính kèm file ở cuối hội thoại. Ảnh được giữ trong bản nháp; khi bấm Dùng ảnh và nội dung này mới gửi lên.</p>
+        <ul className="text-sm text-fg-3">{q.options.map(o => <li key={o.value}>{o.label}: {o.hint}</li>)}</ul>
       </div>
       <div className="flex flex-col gap-3">
         <h3 className="text-sm font-medium">Nội dung của bạn</h3>
         {TEXT_FIELDS.map((f) => (
-          <label key={f.key} className="flex flex-col gap-2 text-sm">
+          <Label key={f.key} className="flex flex-col gap-2 text-sm">
             <span className="text-fg-2">{f.label}</span>
             {f.rows ? (
-              <textarea rows={f.rows} value={texts[f.key] ?? ""} placeholder={f.placeholder} className={input}
+              <Textarea rows={f.rows} value={texts[f.key] ?? ""} placeholder={f.placeholder}
                 onChange={(e) => setTexts((t) => ({ ...t, [f.key]: e.target.value }))} data-swarm-id={`clone-text-${f.key}`} data-swarm-role="input" />
             ) : (
-              <input value={texts[f.key] ?? ""} placeholder={f.placeholder} className={`${input} h-12 py-0`}
+              <Input value={texts[f.key] ?? ""} placeholder={f.placeholder} className="h-12"
                 onChange={(e) => setTexts((t) => ({ ...t, [f.key]: e.target.value }))} data-swarm-id={`clone-text-${f.key}`} data-swarm-role="input" />
             )}
-          </label>
+          </Label>
         ))}
       </div>
       <div className="flex flex-col gap-3 sm:flex-row">
-        <button type="button" disabled={busy || (count === 0 && filled === 0)} onClick={submit}
-          data-swarm-id="clone-content-submit" data-swarm-role="button" className={primaryBtn}>
+        <Button type="button" disabled={busy || (count === 0 && filled === 0)} onClick={submit}
+          data-swarm-id="clone-content-submit" data-swarm-role="button" size="lg">
           Dùng ảnh và nội dung này
-        </button>
-        <button type="button" disabled={busy} data-swarm-id="clone-content-skip" data-swarm-role="button" className={secondaryBtn}
+        </Button>
+        <Button type="button" disabled={busy} data-swarm-id="clone-content-skip" data-swarm-role="button" variant="outline" size="lg"
           onClick={() => onAnswer({ value: { images: [], texts: {} }, label: "Bỏ qua, dùng ảnh và chữ mẫu" })}>
           Bỏ qua, dùng ảnh và chữ mẫu
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -290,55 +236,49 @@ const DOCS = [
 ] as const;
 
 function Approval({ state, busy, onAnswer }: { state: PipelineState; busy: boolean; onAnswer: Props["onAnswer"] }) {
-  const [tab, setTab] = useState<(typeof DOCS)[number]["key"]>("design_md");
   const [feedback, setFeedback] = useState("");
   return (
     <div className="flex flex-col gap-4">
-      <div role="tablist" className="flex gap-1 border-b border-line">
-        {DOCS.map((d) => (
-          <button
-            key={d.key}
-            role="tab"
-            aria-selected={tab === d.key}
-            onClick={() => setTab(d.key)}
-            data-swarm-id={`doc-tab-${d.key}`}
-            data-swarm-role="tab"
-            className={`-mb-px border-b-2 px-4 py-2 font-mono text-xs transition-colors duration-200 ${
-              tab === d.key ? "border-accent text-fg" : "border-transparent text-fg-3 hover:text-fg"
-            }`}
-          >
-            {d.label}
-          </button>
-        ))}
-      </div>
-      <pre className="max-h-[480px] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-surface p-6 font-mono text-xs leading-relaxed text-fg-2">
-        {state[tab]}
-      </pre>
-      <label className="flex flex-col gap-2 text-sm">
+      <Tabs defaultValue="design_md" className="min-w-0 gap-4">
+        <TabsList variant="line" aria-label="Tài liệu duyệt kế hoạch" className="w-full border-b border-line">
+          {DOCS.map((d) => (
+            <TabsTrigger key={d.key} value={d.key} data-swarm-id={`doc-tab-${d.key}`} data-swarm-role="tab"
+              className="min-w-0 px-2 font-mono text-xs after:bg-primary">
+              {d.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {DOCS.map((d) => <TabsContent key={d.key} value={d.key}>
+          <pre className="max-h-[480px] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-surface p-6 font-mono text-xs leading-relaxed text-fg-2">
+            {state[d.key]}
+          </pre>
+        </TabsContent>)}
+      </Tabs>
+      <Label className="flex flex-col gap-2 text-sm">
         <span className="text-fg-2">Muốn đổi gì? (để trống nếu duyệt luôn)</span>
-        <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={2} className={input} placeholder="Ví dụ: đổi màu chủ đạo sang xanh rêu, bớt chữ ở hero" />
-      </label>
+        <Textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={2} placeholder="Ví dụ: đổi màu chủ đạo sang xanh rêu, bớt chữ ở hero" />
+      </Label>
       <div className="flex flex-col gap-3 sm:flex-row">
-        <button
+        <Button
           type="button"
           disabled={busy}
           data-swarm-id="approve-plan"
           data-swarm-role="button"
           onClick={() => onAnswer({ value: { approve: true }, label: "Duyệt kế hoạch" })}
-          className={primaryBtn}
+          size="lg"
         >
           Duyệt & bắt đầu dựng
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
           disabled={busy || !feedback.trim()}
           data-swarm-id="request-changes"
           data-swarm-role="button"
           onClick={() => onAnswer({ value: { approve: false, feedback: feedback.trim() }, label: `Yêu cầu sửa: ${feedback.trim()}` })}
-          className={secondaryBtn}
+          variant="outline" size="lg"
         >
           Yêu cầu chỉnh sửa
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -351,7 +291,7 @@ function Handover({ q, state, busy, onAnswer }: { q: Question; state: PipelineSt
   // The build ends here: bring the handover into view (it sits under the build report otherwise).
   useEffect(() => { ref.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, []);
   return (
-    <div ref={ref} className="flex flex-col gap-6 rounded-xl border border-accent p-4" data-swarm-section="handover">
+    <Card ref={ref} className="gap-6 border-accent p-4" data-swarm-section="handover">
       <div className="flex flex-col gap-1">
         <h3 className="text-base font-medium">Đã bàn giao trang</h3>
         <p className="text-sm text-fg-2">
@@ -360,48 +300,49 @@ function Handover({ q, state, busy, onAnswer }: { q: Question; state: PipelineSt
         </p>
       </div>
       {state.preview_url && (
-        <a href={state.preview_url} target="_blank" rel="noreferrer" data-swarm-id="open-handover" data-swarm-role="link"
-          className={`${primaryBtn} inline-flex items-center self-start`}>
-          Mở trang để dùng thử ↗
-        </a>
+        <Button asChild size="lg" className="self-start">
+          <a href={state.preview_url} target="_blank" rel="noreferrer" data-swarm-id="open-handover" data-swarm-role="link">
+            Mở trang để dùng thử ↗
+          </a>
+        </Button>
       )}
       {q.options.length > 0 && (
         <div className="flex flex-col gap-3">
           <h3 className="text-sm font-medium">Dựng trang tiếp theo (giữ nguyên DESIGN.md)</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             {q.options.map((o) => (
-              <button key={o.value} type="button" disabled={busy} data-swarm-id={`next-page-${o.value}`} data-swarm-role="button"
+              <Button variant="choice" key={o.value} type="button" disabled={busy} data-swarm-id={`next-page-${o.value}`} data-swarm-role="button"
                 onClick={() => onAnswer({ value: { action: "next", page: o.value }, label: `Dựng trang: ${o.label}` })}
-                className="flex flex-col items-start gap-1 rounded-xl border border-line p-4 text-left transition-colors duration-200 hover:border-accent focus-visible:border-accent active:scale-[0.98] disabled:opacity-50">
-                <span className="flex items-center gap-2 text-sm font-medium">
+                className="flex-col items-start gap-1 p-4 active:scale-[0.98]">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
                   {o.label}
                   {q.recommended === o.value && (
-                    <span className="rounded-sm bg-accent px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-accent-fg">Nên làm tiếp</span>
+                    <span className="whitespace-nowrap rounded-sm bg-accent px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-accent-fg">Nên làm tiếp</span>
                   )}
                 </span>
                 {o.hint && <span className="text-xs text-fg-3">{o.hint}</span>}
-              </button>
+              </Button>
             ))}
           </div>
         </div>
       )}
-      <label className="flex flex-col gap-2 text-sm">
+      <Label className="flex flex-col gap-2 text-sm">
         <span className="font-medium">Hoặc tinh chỉnh trang này</span>
-        <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={2} className={input}
+        <Textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={2}
           placeholder="Ví dụ: đổi sang tông tối, khoảng cách gọn hơn" data-swarm-id="refine-feedback" data-swarm-role="input" />
-      </label>
+      </Label>
       <div className="flex flex-col gap-3 sm:flex-row">
-        <button type="button" disabled={busy || !feedback.trim()} data-swarm-id="refine-page" data-swarm-role="button"
+        <Button type="button" disabled={busy || !feedback.trim()} data-swarm-id="refine-page" data-swarm-role="button"
           onClick={() => onAnswer({ value: { action: "refine", feedback: feedback.trim() }, label: `Tinh chỉnh: ${feedback.trim()}` })}
-          className={secondaryBtn}>
+          variant="outline" size="lg">
           Tinh chỉnh (duyệt lại kế hoạch)
-        </button>
-        <button type="button" disabled={busy} data-swarm-id="finish-session" data-swarm-role="button"
-          onClick={() => onAnswer({ value: { action: "finish" }, label: "Kết thúc" })} className={secondaryBtn}>
+        </Button>
+        <Button type="button" disabled={busy} data-swarm-id="finish-session" data-swarm-role="button"
+          onClick={() => onAnswer({ value: { action: "finish" }, label: "Kết thúc" })} variant="outline" size="lg">
           Kết thúc
-        </button>
+        </Button>
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -459,7 +400,7 @@ function LinkPreview({ url }: { url: string }) {
 
 /** Clone mode, B1: just the link. Copying the page's own words and photos is an opt-in
  *  behind a small link (moving one's own site), never a question asked of everyone. */
-export function CloneSource({ busy, onAnswer }: { busy: boolean; onAnswer: Props["onAnswer"] }) {
+export function CloneSource({ busy, onAnswer, attachments }: { busy: boolean; onAnswer: Props["onAnswer"]; attachments?: AttachmentTools }) {
   const [url, setUrl] = useState("");
   const [owned, setOwned] = useState(false);
   const [showOwned, setShowOwned] = useState(false);
@@ -471,19 +412,13 @@ export function CloneSource({ busy, onAnswer }: { busy: boolean; onAnswer: Props
   }, []);
   useEffect(() => { saveDraft(url, owned); }, [url, owned]);
   return (
-    <form
-      className="flex flex-col gap-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onAnswer({ value: { url: url.trim(), owned }, label: `${url.trim()}${owned ? " (trang của tôi)" : ""}` });
-        saveDraft("", false);
-      }}
-    >
-      <label className="flex flex-col gap-2 text-sm">
-        <span className="font-medium">Link trang muốn dựng lại</span>
-        <input id="clone-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" required
-          className={`${input} h-12 py-0`} data-swarm-id="clone-url" data-swarm-role="input" />
-      </label>
+    <div className="flex min-w-0 flex-col gap-4">
+      <ChatComposer value={url} onChange={setUrl} busy={busy} disabled={busy}
+        label="Link trang muốn dựng lại" submitLabel="Đọc trang mẫu" allowAttachmentOnly={false} inputMode="url"
+        placeholder="Dán link trang web bạn muốn dựng lại…" attachments={attachments}
+        onSubmit={() => {
+          if (url.trim()) onAnswer({ value: { url: url.trim(), owned }, label: `${url.trim()}${owned ? " (trang của tôi)" : ""}` });
+        }} />
       <LinkPreview url={url} />
       <p className="text-sm text-fg-2">
         Chroma dựng lại giao diện của trang mẫu — bố cục, màu, kiểu chữ, khoảng cách — thành một template.
@@ -491,24 +426,20 @@ export function CloneSource({ busy, onAnswer }: { busy: boolean; onAnswer: Props
       </p>
       {/* Rare case (moving one's own site to Next.js): kept out of the way, never asked of everyone. */}
       {!showOwned ? (
-        <button type="button" onClick={() => setShowOwned(true)} data-swarm-id="clone-own-site" data-swarm-role="button"
-          className="self-start text-sm text-fg-2 underline underline-offset-4 hover:text-fg">
+        <Button variant="link" type="button" onClick={() => setShowOwned(true)} data-swarm-id="clone-own-site" data-swarm-role="button"
+          className="h-auto self-start whitespace-normal px-0 text-left text-sm text-fg-2 underline underline-offset-4 hover:text-fg">
           Chuyển trang của chính bạn sang Next.js?
-        </button>
+        </Button>
       ) : (
-        <label className="flex items-start gap-3 rounded-lg border border-line p-4 text-sm">
-          <input id="clone-owned" type="checkbox" checked={owned} onChange={(e) => setOwned(e.target.checked)}
-            className="mt-1 size-4 accent-[var(--color-accent)]" data-swarm-id="clone-owned" data-swarm-role="input" />
+        <Label htmlFor="clone-owned" className="flex items-start gap-3 rounded-lg border border-line p-4 text-sm leading-relaxed">
+          <Checkbox id="clone-owned" checked={owned} onCheckedChange={(value) => setOwned(value === true)}
+            className="mt-1" data-swarm-id="clone-owned" data-swarm-role="input" />
           <span className="flex flex-col gap-1">
             <span className="font-medium">Đây là trang web của tôi — chép cả chữ và ảnh</span>
             <span className="text-fg-2">Chỉ dành cho trang bạn sở hữu hoặc được chủ trang cho phép. Chroma xác nhận lại tên trang sau khi đọc.</span>
           </span>
-        </label>
+        </Label>
       )}
-      <button type="submit" disabled={busy || !url.trim()} data-swarm-id="clone-submit"
-        data-swarm-role="button" className={`${primaryBtn} self-start`}>
-        Đọc trang mẫu
-      </button>
-    </form>
+    </div>
   );
 }

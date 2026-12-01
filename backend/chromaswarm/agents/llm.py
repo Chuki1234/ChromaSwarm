@@ -116,6 +116,15 @@ def accepts_images(meta: dict | None) -> bool:
 
 # ------------------------------------------------------------------ chat
 
+@dataclass
+class Completion:
+    """One plain-text model turn: the answer, its annotations, tokens used (and OpenRouter's cost when sent)."""
+    text: str
+    annotations: list[dict[str, Any]] = field(default_factory=list)
+    usage: dict[str, Any] = field(default_factory=dict)  # prompt_tokens, completion_tokens, cost (USD | None)
+    finish_reason: str | None = None
+
+
 class JSONChat(Protocol):
     """One system + user turn in (optionally with images), one JSON object out."""
 
@@ -203,6 +212,39 @@ class OpenAICompatChat:
         if not content.strip() and getattr(choice, "finish_reason", None) == "length":
             raise LLMError("output budget used up by reasoning before any answer (raise max_tokens or lower effort)")
         return parse_json_object(content)
+
+    def complete(self, system: str, user: str, *, images: list[str] | None = None,
+                 extra_body: dict[str, Any] | None = None, max_tokens: int = 900,
+                 temperature: float = 0.2) -> Completion:
+        """One turn of plain output (optionally with images), with its annotations and token usage."""
+        body = {**(self._extra_body() or {}), **(extra_body or {})}
+        try:
+            resp = self._client.chat.completions.create(
+                model=self.model, messages=self._messages(system, user, images), temperature=temperature,
+                max_tokens=max_tokens, extra_body=body or None)
+        except Exception as e:
+            raise LLMError(f"{type(e).__name__}: {e}") from e
+        if not resp.choices:
+            raise LLMError("empty response")
+        choice = resp.choices[0]
+        message = choice.message
+        notes = getattr(message, "annotations", None) or []
+        u = getattr(resp, "usage", None)
+        extra = (getattr(u, "model_extra", None) or {}) if u is not None else {}
+        usage = {"prompt_tokens": int(getattr(u, "prompt_tokens", 0) or 0),
+                 "completion_tokens": int(getattr(u, "completion_tokens", 0) or 0),
+                 "cost": float(extra["cost"]) if isinstance(extra.get("cost"), (int, float)) else None}
+        return Completion(text=_THINK.sub("", message.content or "").strip(),
+                          annotations=[n if isinstance(n, dict) else n.model_dump() for n in notes],
+                          usage=usage, finish_reason=getattr(choice, "finish_reason", None))
+
+    def complete_text(self, system: str, user: str, *, extra_body: dict[str, Any] | None = None,
+                      max_tokens: int = 900) -> tuple[str, list[dict[str, Any]]]:
+        """Plain prose out, plus the message's annotations (OpenRouter web search: url_citation entries)."""
+        result = self.complete(system, user, extra_body=extra_body, max_tokens=max_tokens)
+        if not result.text:
+            raise LLMError("empty answer")
+        return result.text, result.annotations
 
 
 def main() -> int:

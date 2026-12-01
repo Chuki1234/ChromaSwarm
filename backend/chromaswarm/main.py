@@ -23,16 +23,20 @@ from dotenv import load_dotenv
 
 from chromaswarm.clone.checkpoints import SupabaseCloneSaver
 from chromaswarm.clone.history import CloneHistory, resumable
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from chromaswarm.agents.chat import LLMChat, RuleChat
+from chromaswarm.attachments import AttachmentStore, MAX_FILE_BYTES, MAX_FILES, SAFE_ID, public_rows, apply_to_state
+from chromaswarm.attachment_repository import StorageUnavailable
 from chromaswarm.agents.consultant import RuleBasedConsultant
-from chromaswarm.agents.llm import LLMConfig, OpenAICompatChat
+from chromaswarm.agents.llm import LLMConfig, LLMError, OpenAICompatChat
+from chromaswarm.agents.web_search import build_web_search
 from chromaswarm.agents.llm_consultant import LLMConsultant
 from chromaswarm.build.runtime import LocalBuildRuntime
 from chromaswarm.agents.brief import build_brief_reader
+from chromaswarm.agents.creative_director import build_director
 from chromaswarm.developer.copywriter import build_copywriter
 from chromaswarm.developer.template import app_dir_for, template_zip
 from chromaswarm.clone.preview import page_preview
@@ -97,9 +101,10 @@ def build_chat(env: dict[str, str] | None = None):
 
 consultant = build_consultant()
 chat_agent = build_chat()
+web_search = build_web_search()  # composer "Tìm kiếm trên mạng"; None without an OpenRouter model
 log.warning("ChromaSwarm consultant: %s", getattr(consultant, "name", "rule-based"))
 DEPS = Deps(consultant=consultant, scrape=scrape_url, build=build, copywriter=build_copywriter(),
-            brief_reader=build_brief_reader())
+            brief_reader=build_brief_reader(), creative_director=build_director())
 runner = PipelineRunner(DEPS)
 # Clone threads' graph state lives in Supabase too (clone/checkpoints.py): a restart picks a session up exactly
 # where it stopped. Creative threads stay in memory. Without Supabase settings this is the in-memory saver.
@@ -120,6 +125,7 @@ def to_message(snap: dict) -> dict:
         "tools": sorted(tools_for(p.step)),
         "clarity_score": p.pillars.clarity_score,
         "running": snap["question"] is None and not snap["finished"],
+        "web_search": web_search is not None,
     }
 
 
@@ -222,13 +228,191 @@ async def announce_page(session_id: str, snap: dict) -> None:
 @app.get("/health")
 def health() -> dict:
     return {"ok": True, "consultant": getattr(consultant, "name", "rule-based"),
-            "chat": getattr(chat_agent, "name", "rule-based"), "build": build is not None}
+            "chat": getattr(chat_agent, "name", "rule-based"), "build": build is not None,
+            "web_search": web_search is not None}
 
 
 # Every open Studio tab of a session, and one lock per session so an answer from the Studio
 # and a B12 choice clicked in the browser window can never resume the graph at the same time.
 CLIENTS: dict[str, set[WebSocket]] = defaultdict(set)
 RUNNING: set[str] = set()  # sessions whose graph is running in this process right now
+
+
+def attachment_store(session: str) -> AttachmentStore:
+    try:
+        return AttachmentStore(WORKSPACES, session)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+async def attachments_editable(session: str, *, deleting: bool = False) -> None:
+    if session in RUNNING:
+        if deleting:
+            raise HTTPException(409, "Có thể xóa file đã gửi khi Chroma xử lý xong bước hiện tại.")
+        raise HTTPException(409, "Chroma đang xử lý. Bạn đính kèm file khi bước hiện tại hoàn tất nhé.")
+    snap = await runner.snapshot(session)
+    p = snap.get("pipeline")
+    if p and p.step in BUILD_STEPS and deleting:
+        raise HTTPException(409, "Có thể xóa file đã gửi khi Chroma dựng và kiểm tra trang xong.")
+    if p and (p.step in BUILD_STEPS or (p.handover_closed and not deleting)):
+        raise HTTPException(409, "Bạn đính kèm file trước khi dựng hoặc ở bước tinh chỉnh trang.")
+
+
+@app.exception_handler(StorageUnavailable)
+async def storage_unavailable(_request: Request, exc: StorageUnavailable):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+def validate_submission_id(value: str) -> None:
+    if not SAFE_ID.fullmatch(value):
+        raise HTTPException(422, "Mã lần gửi/file không hợp lệ.")
+
+
+@app.post("/sessions/{session_id}/submissions")
+async def begin_submission(session_id: str, body: dict) -> dict:
+    store = attachment_store(session_id)
+    mid, ids, payload = str(body.get("id", "")), body.get("file_ids", []), body.get("payload")
+    validate_submission_id(mid)
+    if not isinstance(ids, list) or len(ids) > MAX_FILES or len(set(str(i) for i in ids)) != len(ids):
+        raise HTTPException(422, "Danh sách file không hợp lệ.")
+    for id_ in ids:
+        if not isinstance(id_, str):
+            raise HTTPException(422, "Mã file không hợp lệ.")
+        validate_submission_id(id_)
+    if not isinstance(payload, dict) or payload.get("type") not in {"chat", "answer", "creative_prompt", "clone_source", "attachments"}:
+        raise HTTPException(422, "Nội dung lần gửi không hợp lệ.")
+    import json
+    if len(json.dumps(payload)) > 100000:
+        raise HTTPException(422, "Nội dung tin nhắn quá dài.")
+    async with LOCKS[session_id]:
+        await attachments_editable(session_id)
+        try:
+            row = await asyncio.to_thread(store.repo.begin, session_id, mid, payload, ids)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+    return {"submission": row}
+
+
+@app.post("/sessions/{session_id}/submissions/{mid}/commit")
+async def commit_submission(session_id: str, mid: str) -> dict:
+    validate_submission_id(mid)
+    store = attachment_store(session_id)
+    async with LOCKS[session_id]:
+        await attachments_editable(session_id)
+        try:
+            row = await asyncio.to_thread(store.repo.commit, session_id, mid)
+        except (ValueError, KeyError) as e:
+            raise HTTPException(422, str(e)) from None
+        files = await asyncio.to_thread(public_rows, store)
+    return {"submission": row, "attachments": files}
+
+
+@app.delete("/sessions/{session_id}/submissions/{mid}")
+async def abandon_submission(session_id: str, mid: str) -> dict:
+    validate_submission_id(mid)
+    store = attachment_store(session_id)
+    async with LOCKS[session_id]:
+        await attachments_editable(session_id)
+        try:
+            await asyncio.to_thread(store.repo.abandon, session_id, mid)
+        except FileNotFoundError:
+            pass  # A lost DELETE response may be retried safely.
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+    return {"abandoned": mid}
+
+
+@app.get("/sessions/{session_id}/submissions/{mid}")
+def get_submission(session_id: str, mid: str) -> dict:
+    validate_submission_id(mid)
+    try:
+        return {"submission": attachment_store(session_id).repo.submission(session_id, mid)}
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e)) from None
+
+
+@app.get("/sessions/{session_id}/attachments")
+def list_attachments(session_id: str) -> dict:
+    return {"attachments": public_rows(attachment_store(session_id))}
+
+
+@app.post("/sessions/{session_id}/attachments")
+async def upload_attachment(session_id: str, request: Request, name: str, submission_id: str, id: str, kind: str | None = None) -> dict:
+    store = attachment_store(session_id)
+    await attachments_editable(session_id)
+    if request.headers.get("content-type", "").split(";")[0] != "application/octet-stream":
+        raise HTTPException(415, "Gửi bytes của file với Content-Type application/octet-stream.")
+    data = bytearray()
+    async with LOCKS[session_id]:
+        await attachments_editable(session_id)
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_FILE_BYTES:
+                raise HTTPException(413, "Mỗi file tối đa 25 MB.")
+            data.extend(chunk)
+        try:
+            await asyncio.to_thread(store.add, name, bytes(data), kind, submission_id=submission_id, id_=id)
+        except (ValueError, FileNotFoundError) as e:
+            raise HTTPException(422, str(e)) from None
+    return {"uploaded": id}
+
+
+@app.patch("/sessions/{session_id}/attachments/{attachment_id}")
+async def change_attachment(session_id: str, attachment_id: str, body: dict) -> dict:
+    store = attachment_store(session_id)
+    await attachments_editable(session_id)
+    async with LOCKS[session_id]:
+        await attachments_editable(session_id)
+        try:
+            store.change_role(attachment_id, str(body.get("kind", "")))
+        except FileNotFoundError as e:
+            raise HTTPException(404, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+    return {"attachments": public_rows(store)}
+
+
+@app.delete("/sessions/{session_id}/attachments/{attachment_id}")
+async def remove_attachment(session_id: str, attachment_id: str) -> dict:
+    store = attachment_store(session_id)
+    await attachments_editable(session_id, deleting=True)
+    async with LOCKS[session_id]:
+        await attachments_editable(session_id, deleting=True)
+        try:
+            store.remove(attachment_id)
+        except FileNotFoundError as e:
+            raise HTTPException(404, str(e)) from None
+    return {"attachments": public_rows(store)}
+
+
+@app.get("/sessions/{session_id}/attachments/{attachment_id}")
+def attachment_file(session_id: str, attachment_id: str, request: Request):
+    from urllib.parse import quote
+    store = attachment_store(session_id)
+    try:
+        row = store.get(attachment_id)
+        data = store.data(row)
+    except (FileNotFoundError, ValueError) as e:
+        raise HTTPException(404, str(e)) from None
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Accept-Ranges": "bytes",
+               "Content-Disposition": ("attachment" if row.kind == "document" else "inline") + "; filename*=UTF-8''" + quote(row.name)}
+    if row.mime == "image/svg+xml":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    status = 200
+    if range_ := request.headers.get("range"):
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_)
+        if not match or not any(match.groups()):
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{len(data)}"})
+        lo, hi = match.groups()
+        start = int(lo) if lo else max(0, len(data) - int(hi))
+        end = min(int(hi), len(data)-1) if lo and hi else len(data)-1
+        if start > end or start >= len(data):
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{len(data)}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
+        data, status = data[start:end+1], 206
+    return Response(data, status_code=status, media_type=row.mime, headers=headers)
+
+
 LOCKS: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
@@ -303,13 +487,26 @@ CHATS: dict[str, list[dict]] = defaultdict(list)  # Creative-mode transcript per
 
 
 def design_summary(p) -> str:
+    summary = ""
     if p.design_md and "## 2." in p.design_md:
-        return p.design_md[: p.design_md.index("## 2.")]
-    return ""
+        summary = p.design_md[: p.design_md.index("## 2.")]
+    if p.mode is BuildMode.CREATIVE and (d := p.creative_direction) and d.get("page") == p.selected_page:
+        direction = (f"Hướng đề xuất hiện tại (nguồn {d['source']}): {d['concept']}\n"
+                     f"Phân cấp: {d['hierarchy']}\nLuồng section: "
+                     + " → ".join(f"{s['id']} ({s['structure']})" for s in d["sections"]))
+        # LLMChat bounds this context at 2500 chars; reserve room for the current direction.
+        summary = summary[:700] + "\n\n" + direction
+    if p.attachments:
+        files = "; ".join(f"{r['name'][:80]} ({r['kind']})" for r in p.attachments)
+        summary = ("File đã upload và lưu trong phiên: " + files[:800]
+                   + ". Ảnh/logo/video được dùng khi build; đây chỉ là metadata, chưa phân tích hình/video. "
+                   "TXT/MD/CSV/JSON dùng làm nội dung tham khảo; PDF chỉ lưu kèm, chưa đọc nội dung.\n" + summary)
+    return summary
 
 
-async def chat(session_id: str, ws: WebSocket, text: str) -> None:
-    """Creative mode: one free message -> answer / ask / revise (see agents/chat.py)."""
+async def chat(session_id: str, ws: WebSocket, text: str, web: bool = False) -> None:
+    """Creative mode: one free message -> answer / ask / revise (see agents/chat.py).
+    With `web` (composer: “Tìm kiếm trên mạng”) it is a question answered from the web instead."""
     text = (text or "").strip()
     if not text:
         return
@@ -318,6 +515,11 @@ async def chat(session_id: str, ws: WebSocket, text: str) -> None:
     if p.mode is BuildMode.CLONE:
         await ws.send_json({"type": "error", "message": "Clone mode dùng biểu mẫu link + mô tả; chat dành cho Creative mode."})
         return
+    if web:
+        await web_chat(session_id, ws, p, snap["question"], text)
+        return
+    p = p.model_copy(deep=True)
+    apply_to_state(p, WORKSPACES)
     history = CHATS[session_id]
     history.append({"role": "user", "text": text})
     await broadcast(session_id, {"type": "chat", "role": "user", "text": text})
@@ -329,6 +531,28 @@ async def chat(session_id: str, ws: WebSocket, text: str) -> None:
     del history[:-40]
     if turn.intent in ("answer", "revise"):
         await resume(session_id, turn.answer)
+
+
+async def web_chat(session_id: str, ws: WebSocket, p, question: dict | None, text: str) -> None:
+    """A question answered from the web with its sources. Never resumes the graph: the pending
+    question, the gates and the plan stay exactly as they were (agents/web_search.py)."""
+    if web_search is None:
+        await ws.send_json({"type": "error", "message": "Tìm kiếm trên mạng cần một model qua OpenRouter trong backend/.env."})
+        return
+    history = CHATS[session_id]
+    history.append({"role": "user", "text": text})
+    await broadcast(session_id, {"type": "chat", "role": "user", "text": text, "web": True})
+    context = {"buoc": p.step.value, "cau_hoi_dang_cho": (question or {}).get("text"), "hoi_thoai_gan_day": history[-6:-1]}
+    try:
+        result = await asyncio.to_thread(web_search.answer, text, context)
+    except LLMError as e:
+        log.warning("web search failed: %s", e)
+        await ws.send_json({"type": "error", "message": "Chưa tìm kiếm trên mạng được lúc này."})
+        return
+    history.append({"role": "assistant", "text": result.reply})
+    del history[:-40]
+    await broadcast(session_id, {"type": "chat", "role": "assistant", "text": result.reply, "intent": "ask", "web": True,
+                                 "sources": [s.model_dump() for s in result.sources]})
 
 
 async def browser_choice(session_id: str, value: dict) -> None:
@@ -352,6 +576,55 @@ if build:
     build.on_choice = browser_choice
 
 
+SUBMISSIONS_IN_FLIGHT: set[tuple[str, str]] = set()
+
+
+async def deliver_submission(session_id: str, ws: WebSocket, mid: str) -> None:
+    validate_submission_id(mid)
+    repo = attachment_store(session_id).repo
+    row = await asyncio.to_thread(repo.submission, session_id, mid)
+    if row['status'] == 'uploading':
+        raise ValueError("Lần gửi chưa lưu đủ file. Bạn gửi lại bản nháp nhé.")
+    claimed = await asyncio.to_thread(repo.claim, session_id, mid)
+    # A receipt confirms a durable database message, not completion of an AI/build job.
+    with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+        await ws.send_json({"type": "submission_ack", "id": mid, "status": "processing" if claimed else row['status']})
+    if not claimed:
+        if row['status'] == 'processing' and (session_id, mid) not in SUBMISSIONS_IN_FLIGHT:
+            await ws.send_json({"type": "error", "message": "Tin nhắn và file đã lưu, nhưng lượt xử lý trước bị gián đoạn. Bạn kiểm tra bước hiện tại trước khi gửi lại."})
+        elif row['status'] == 'error':
+            await ws.send_json({"type": "error", "message": row.get('error') or "Tin nhắn đã lưu nhưng xử lý bị lỗi."})
+        else:
+            await ws.send_json(to_message(await runner.snapshot(session_id)))
+        return
+    SUBMISSIONS_IN_FLIGHT.add((session_id, mid))
+    payload = row['payload']
+    try:
+        kind = payload['type']
+        if kind == 'creative_prompt':
+            snap = await runner.snapshot(session_id)
+            if (snap.get('question') or {}).get('kind') == 'mode':
+                await resume(session_id, 'creative')
+            await chat(session_id, ws, str(payload.get('text') or ''), web=payload.get('web') is True)
+        elif kind == 'clone_source':
+            snap = await runner.snapshot(session_id)
+            if (snap.get('question') or {}).get('kind') == 'mode':
+                await resume(session_id, 'clone')
+            await resume(session_id, payload.get('value'))
+        elif kind == 'chat':
+            await chat(session_id, ws, str(payload.get('text') or ''), web=payload.get('web') is True)
+        elif kind == 'answer':
+            await resume(session_id, payload.get('value'))
+        else:
+            await broadcast(session_id, to_message(await runner.snapshot(session_id)))
+        await asyncio.to_thread(repo.finish, session_id, mid)
+    except Exception as e:
+        await asyncio.to_thread(repo.finish, session_id, mid, str(e)[:400])
+        raise
+    finally:
+        SUBMISSIONS_IN_FLIGHT.discard((session_id, mid))
+
+
 @app.websocket("/ws/session/{session_id}")
 async def session_ws(ws: WebSocket, session_id: str) -> None:
     await ws.accept()
@@ -361,12 +634,14 @@ async def session_ws(ws: WebSocket, session_id: str) -> None:
         await ws.send_json(to_message(await runner.start(session_id)))  # inside: the tab may close at once
         while True:
             msg = await ws.receive_json()
-            if msg.get("type") not in ("answer", "chat"):
+            if msg.get("type") not in ("answer", "chat", "submission"):
                 await ws.send_json({"type": "error", "message": f"Unknown message type {msg.get('type')!r}"})
                 continue
             try:
-                if msg["type"] == "chat":
-                    await chat(session_id, ws, str(msg.get("text") or ""))
+                if msg["type"] == "submission":
+                    await deliver_submission(session_id, ws, str(msg.get("id", "")))
+                elif msg["type"] == "chat":
+                    await chat(session_id, ws, str(msg.get("text") or ""), web=msg.get("web") is True)
                 else:
                     await resume(session_id, msg.get("value"))
             except GateError as e:

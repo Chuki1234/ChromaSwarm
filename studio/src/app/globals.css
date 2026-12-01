@@ -1,4 +1,9 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+
+/* Studio is light only. shadcn components carry `dark:` classes; tie them to a `.dark` class that is
+   never set, so a dark operating system no longer greys out fields, selects and outline buttons. */
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* ChromaSwarm Studio tokens — light, warm and quiet (one brand colour, one neutral scale, OKLCH).
    Neutrals carry a hint of warm hue 85 so the page reads as paper, not as a cold app. */
@@ -21,9 +26,49 @@
   --shadow-card: 0 1px 2px oklch(22% 0.02 var(--h) / 0.05), 0 8px 24px -12px oklch(22% 0.02 var(--h) / 0.12);
   --shadow-float: 0 2px 4px oklch(22% 0.02 var(--h) / 0.04), 0 16px 40px -16px oklch(22% 0.02 var(--h) / 0.18);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* shadcn/ui uses the same warm neutrals and emerald actions as Chroma. */
+  --background: var(--bg-primary);
+  --foreground: var(--text-primary);
+  --card: var(--bg-elevated);
+  --card-foreground: var(--text-primary);
+  --popover: var(--bg-elevated);
+  --popover-foreground: var(--text-primary);
+  --primary: var(--accent);
+  --primary-foreground: var(--accent-fg);
+  --secondary: var(--bg-surface);
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--bg-surface);
+  --muted-foreground: var(--text-muted);
+  --accent-foreground: var(--text-primary);
+  --destructive: var(--danger);
+  --border: var(--border-subtle);
+  --input: var(--border-strong);
+  --ring: var(--accent);
+  --radius: 0.75rem;
 }
 
 @theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
   --color-bg: var(--bg-primary);
   --color-surface: var(--bg-surface);
   --color-fg: var(--text-primary);
@@ -48,6 +93,15 @@ body {
   background: radial-gradient(60rem 28rem at 50% -8rem, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%) no-repeat,
     var(--bg-primary);
   color: var(--text-primary);
+}
+
+/* Attachment removal: reveal on hover/keyboard focus; always reachable on touch screens. */
+.attachment-remove { transition: opacity 120ms ease; }
+@media (hover: hover) and (pointer: fine) {
+  .attachment-remove { opacity: 0; pointer-events: none; }
+  .attachment-card:hover .attachment-remove,
+  .attachment-card:focus-within .attachment-remove,
+  .attachment-remove[aria-busy="true"] { opacity: 1; pointer-events: auto; }
 }
 
 /* ------------------------------------------------------------ chat motion */

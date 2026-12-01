@@ -397,6 +397,8 @@ def _nav(s: Section, c: PageCopy) -> str:
       </div>
     </header>'''
     body = "  const [open, setOpen] = useState(false);\n"
+    if c.logo:
+        jsx = jsx.replace("{BRAND}</a>", f'<img className="brand-logo" src={{{_js(c.logo, "logo_src")}}} alt={{BRAND}} /></a>', 1)
     if c.shop:
         body += SHOP_STATE
     jsx = jsx.replace("{actions}", SHOP_ACTIONS if c.shop else "")
@@ -593,6 +595,9 @@ def _footer(s: Section, c: PageCopy) -> str:
             </div>
           </form>
         </div>'''
+    if c.logo:
+        inner = inner.replace(f'<strong className="t-h4">{{{_js(c.brand)}}}</strong>',
+                              f'<img className="brand-logo" src={{{_js(c.logo, "logo_src")}}} alt={{{_js(c.brand)}}} />', 1)
     return _component(s, _root(s, "s-footer", inner, tag="footer"), client=True,
                       body='  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "ok" | "error">("idle");\n')
 
@@ -998,8 +1003,20 @@ def _list_rows(s: Section, c: PageCopy) -> str:
                       body="  const [all, setAll] = useState(false);\n")
 
 
+def _uploaded_videos(s: Section, c: PageCopy) -> str:
+    inner = '''        <div className="stack">
+          <h2 className="t-h2">Video</h2>
+          <div className="uploaded-videos">
+            {VIDEOS.map((src, i) => <video key={src} controls playsInline preload="metadata"
+              aria-label={`Video ${i + 1}`} src={src} />)}
+          </div>
+        </div>'''
+    return _component(s, _root(s, "s-videos", inner), prelude=f"\nconst VIDEOS = {_js(c.videos, 'videos')};\n")
+
+
 BY_ID = {"site-header": _nav, "site-footer": _footer, "auth": _auth, "product-main": _pdp_main}
 BY_STRUCTURE = {
+    "uploaded-videos": _uploaded_videos,
     "sticky-bar": _nav, "split-7-5": _hero_split, "inline-metrics": _metrics, "alternating-z": _z_rows,
     "bento": _bento, "accordion": _accordion, "full-bleed-band": _band, "footer-columns": _footer,
     "full-bleed-image": _full_image, "hero-overlay": _hero_overlay,
@@ -1047,6 +1064,9 @@ def render_section(section: Section, copy: PageCopy, page: str = "", content: di
         code = localize_code(fn(section, copy), copy.lang)  # fixed UI words in the page's language
     finally:
         _COLLECT.reset(token)
+    if section.models:  # Clone: canvases / 3D scenes at their measured place, in every kind of section
+        from chromaswarm.developer.scene3d import inject
+        code = inject(code, section)
     if col is not None:
         content[section.id] = localize_value(col.entries, copy.lang)
     return WorkspaceFile(path=f"{folder}/{component_name(section.id)}.tsx", content=code)
@@ -1099,6 +1119,9 @@ html { -webkit-text-size-adjust: 100%; }
 body { background: var(--bg-primary); color: var(--text-primary); font-family: var(--font-body);
   font-size: var(--text-body); line-height: 1.55; -webkit-font-smoothing: antialiased; }
 img { display: block; max-width: 100%; }
+.brand-logo { display: block; width: auto; height: 40px; max-width: 160px; object-fit: contain; }
+.uploaded-videos { display: grid; gap: 24px; }
+.uploaded-videos video { display: block; width: 100%; max-height: 80vh; background: var(--bg-surface); border-radius: var(--radius-md); }
 a { color: inherit; }
 p a, li a { color: var(--action-ink); text-decoration: underline; text-underline-offset: 3px; }  /* §2.7: never colour alone */
 strong, b { font-weight: 600; }  /* §2.2: two weights per family (400 / 600) */

@@ -40,7 +40,7 @@ ROLE_ANCHOR = {"đăng nhập / đăng ký": "#dang-ky", "bảng giá": "#bang-g
 class SpecItem(BaseModel):
     id: str  # stable: "section:hero", "control:hero:3", "picture:7", "effect:hero:parallax", "background:hero:0"
     kind: Literal["section", "picture", "icon", "logo", "text", "testimonial", "control", "effect", "background",
-                  "font", "function", "link-out"]
+                  "font", "function", "link-out", "model"]
     section: str | None = None
     action: Action
     why: str
@@ -68,6 +68,17 @@ class CloneSpec(BaseModel):
 
     def layers(self, section: str) -> list[dict]:
         return [i.data for i in self.of("background", section) if self.action(i) == "copy"]
+
+    def models(self, section: str) -> list[dict]:
+        """The section's canvases / 3D scenes at their measured place: `mode` "scene" = rebuild the captured scene
+        (the user's own page), "frame" = a labelled frame of exactly its size (developer/scene3d.py)."""
+        out = []
+        for i in self.of("model", section):
+            action = self.action(i)
+            if action == "skip":
+                continue
+            out.append({**i.data, "mode": "scene" if action == "copy" and i.data.get("scene") else "frame"})
+        return out
 
     def effects(self, section: str) -> dict[str, dict]:
         """Motion MCP effect id -> measured params, for effects to build in this section."""
@@ -226,13 +237,31 @@ def build_spec(clone) -> CloneSpec:
             params = {"duration_ms": params.get("duration_ms"), "distance_px": _distance(first.get("from", "")),
                       "easing": first.get("easing") if first.get("easing") in ("linear", "ease", "ease-out", "ease-in-out") else ""}
         if eff == "canvas-3d":
-            items.append(SpecItem(id=f"effect:{sid}:{eff}", kind="effect", section=sid, action="replace", why=it["how"],
-                                  replace_with="khung giữ chỗ đúng kích thước (CSS không vẽ lại được 3D)"))
-            continue
+            continue  # one `model` item per canvas below
         action: Action = "copy" if build else ("skip" if eff == "loop" else "todo")
         items.append(SpecItem(id=f"effect:{sid}:{eff}", kind="effect", section=sid, action=action, why=it["how"],
                               replace_with="" if build else ("chuyển động trang trí nhỏ" if eff == "loop" else "Motion MCP chưa dựng được loại này"),
                               data={"build": build, "params": {k: v for k, v in params.items() if v not in (None, "", 0)}, "label": it.get("label")}))
+
+    # Canvases / 3D scenes: always at their measured place. The user's own page gets its captured scene back
+    # (clone/scene3d.py); someone else's page a labelled frame (only measurements, nothing of the picture).
+    scenes = {s.get("id"): s for s in (getattr(clone, "scenes", None) or [])}
+    for n, m in enumerate(report.get("models") or []):
+        mid = m.get("id") or f"{m.get('section', 'page')}-3d-{n + 1}"
+        scene = scenes.get(mid) if owned else None
+        kind = "mô hình 3D (WebGL)" if m.get("webgl") else "canvas"
+        data = {k: m.get(k) for k in ("section", "x", "y", "w", "h", "behind", "fixed", "decorative", "webgl",
+                                      "animating", "pointer", "colour", "dark", "observed")}
+        data.update(id=mid, name=f"{kind} {m.get('w')}×{m.get('h')}", scene=scene)
+        if scene:
+            how = {"three": "scene Three.js bắt được", "spline": "scene Spline", "video": "quay canvas thành video lặp"}
+            items.append(SpecItem(id=f"model:{mid}", kind="model", section=m.get("section"), action="copy",
+                                  why=f"trang của bạn: {how.get(scene.get('kind'), 'scene')} — {m.get('how', '')}", data=data))
+        else:
+            items.append(SpecItem(id=f"model:{mid}", kind="model", section=m.get("section"), action="replace",
+                                  why=m.get("how", ""), data=data,
+                                  replace_with="khung có nhãn đúng vị trí và kích thước" if not owned
+                                  else "khung có nhãn (chưa bắt được scene)"))
 
     # Fonts that cannot come across as they are.
     for note in clone.notes:
@@ -260,7 +289,7 @@ def render(spec: CloneSpec) -> list[str]:
         groups[spec.action(i)].append(i)
     kinds = {"section": "Section", "picture": "Hình", "icon": "Icon", "logo": "Logo", "text": "Chữ", "testimonial": "Lời khách",
              "control": "Nút / link", "effect": "Hiệu ứng", "background": "Nền vẽ", "font": "Font", "function": "Chức năng",
-             "link-out": "Link ngoài"}
+             "link-out": "Link ngoài", "model": "3D / canvas"}
     out = []
     titles = {"copy": "### ✅ Dựng giống (copy)", "replace": "### 🔁 Thay bằng (replace)", "skip": "### ⛔ Không dựng (skip)",
               "todo": "### 🕓 Làm được, chưa tự động (todo)"}

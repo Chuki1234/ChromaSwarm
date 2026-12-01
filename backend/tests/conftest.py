@@ -7,3 +7,15 @@ os.environ["CHROMASWARM_LLM_MODEL"] = ""
 os.environ["CHROMASWARM_BUILD"] = "0"
 # Fail on any checkpoint type missing from graph.SERDE's allowlist (it would be dropped on resume).
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
+
+# Attachment tests must never write into a developer's configured Supabase project.
+import pytest
+os.environ["SUPABASE_URL"] = ""
+os.environ["SUPABASE_SERVICE_ROLE_KEY"] = ""
+
+@pytest.fixture(autouse=True)
+def isolated_attachment_repository(monkeypatch):
+    from chromaswarm import attachment_repository as module
+    repo = module.MemoryAttachments()
+    monkeypatch.setattr(module, "_repository", repo)
+    return repo

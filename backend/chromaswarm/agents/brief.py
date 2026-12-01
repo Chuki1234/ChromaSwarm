@@ -311,7 +311,9 @@ def read_brief(prompt: str, chat: JSONChat | None) -> Brief | None:
                            densities=[d.value for d in Density], modes=[m.value for m in Mode],
                            kinds={k: v[1] for k, v in SECTION_KINDS.items()}, pages=list(PAGE_WORDS))
     try:
-        raw = chat.complete_json(system, json.dumps({"brief": prompt}, ensure_ascii=False), max_tokens=2500)
+        from chromaswarm.agents.knowledge import context as knowledge_context
+        raw = chat.complete_json(system + "\n\n" + knowledge_context("brief"),
+                                 json.dumps({"brief": prompt}, ensure_ascii=False), max_tokens=2500)
         brief = validate(raw, prompt)
     except (LLMError, ValueError, TypeError, AttributeError) as e:
         log.warning("brief reader failed, using rules: %s", e)

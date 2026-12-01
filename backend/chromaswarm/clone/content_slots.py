@@ -82,9 +82,11 @@ _DATA_URL = re.compile(r"^data:(image/[a-z+]+);base64,(.+)$", re.S)
 
 
 def save_images(images: list[dict], folder: Path) -> list[str]:
-    """Write the user's photos (data URLs from the Studio) to `folder`; returns the file names in order.
-    Anything that is not a reasonably sized image is skipped."""
-    folder.mkdir(parents=True, exist_ok=True)
+    """Compatibility importer for old submitted Clone forms, now stored in Supabase.
+    `folder` identifies the legacy session only; it is never created or written.
+    """
+    from chromaswarm.attachments import AttachmentStore
+    store = AttachmentStore(folder.parent.parent, folder.parent.name)
     names: list[str] = []
     for i, img in enumerate(images[:MAX_IMAGES]):
         m = _DATA_URL.match(str(img.get("data") or ""))
@@ -98,8 +100,11 @@ def save_images(images: list[dict], folder: Path) -> list[str]:
             continue
         slot = re.sub(r"[^a-z0-9-]", "", str(img.get("slot") or "anh"))[:40] or "anh"
         name = f"{i + 1:02d}-{slot}{_IMAGE_EXT[m.group(1)]}"
-        (folder / name).write_bytes(raw)
-        names.append(name)
+        try:
+            row = store.add(name, raw, "image")
+        except ValueError:
+            continue
+        names.append(row.filename)
     return names
 
 

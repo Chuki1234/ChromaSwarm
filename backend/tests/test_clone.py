@@ -422,7 +422,8 @@ def test_picture_led_reference_warns_and_takes_the_users_photos_and_words(tmp_pa
     png = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 64).decode()
     names = save_images([{"slot": "hero", "data": png}, {"slot": "x", "data": "data:text/html;base64,PGI+"},
                          {"slot": "../../etc", "data": png}], tmp_path / "uploads")
-    assert names == ["01-hero.png", "03-etc.png"] and (tmp_path / "uploads" / "01-hero.png").exists()
+    assert len(names) == 2 and all(name.endswith(".png") for name in names)
+    assert not (tmp_path / "uploads").exists()
 
     async def reader(url, owned):
         return CloneAnalysis(url=url, title="Alex · Product Designer", owned=False, sections=secs, media_share=0.4,
@@ -437,11 +438,13 @@ def test_picture_led_reference_warns_and_takes_the_users_photos_and_words(tmp_pa
                                              "texts": {"name": "Minh Anh Studio", "headline": "Thiết kế phần mềm B2B",
                                                        "projects": "Cổng đặt tour\nQuản lý đội tàu", "evil": "x"}}))
     p = snap["pipeline"]
-    assert p.step.value == "B7" and p.clone.user_images == ["01-hero.png"] and "evil" not in p.clone.user_texts
+    assert p.step.value == "B7" and len(p.clone.user_images) == 1 and "evil" not in p.clone.user_texts
     copy = build_copy(p)
-    assert copy.brand == "Minh Anh Studio" and copy.headline == "Thiết kế phần mềm B2B" and copy.images == ["/images/01-hero.png"]
+    assert copy.brand == "Minh Anh Studio" and copy.headline == "Thiết kế phần mềm B2B" and copy.images == [f"/media/{p.clone.user_images[0]}"]
     assert [c.name for c in copy.cards[:2]] == ["Cổng đặt tour", "Quản lý đội tàu"]
-    assert (tmp_path / "pc1" / "uploads" / "01-hero.png").exists() and p.domain is Domain.PORTFOLIO
+    from chromaswarm.attachments import AttachmentStore
+    assert len(AttachmentStore(tmp_path, "pc1").list()) == 1 and p.domain is Domain.PORTFOLIO
+    assert not (tmp_path / "pc1" / "uploads").exists()
 
 
 def test_skipping_the_content_step_keeps_the_template_samples(tmp_path):

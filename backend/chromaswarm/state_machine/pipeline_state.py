@@ -150,6 +150,10 @@ class CloneSource(BaseModel):
     # B2 effect check (clone/motion_check.py): the page operated with Playwright, effects timed.
     motion_checked: bool = False
     motion_report: dict | None = None
+    # The user's own page only (clone/scene3d.py): canvases captured at B2 to be rebuilt as they are —
+    # {"id": "<section>-3d-<n>", "kind": "three" | "spline" | "video", "files": [...], ...}. Dropped when the
+    # ownership is declined at B3, like `content`.
+    scenes: list[dict] = []
     analysis: str | None = None  # B2 top-down analysis (clone/analysis.py, ANALYSIS.md): measurements only
     # CLONE_BRIEF.md (clone/brief_doc.py): the build team's preparation sheet — concept, sections and why,
     # spacing, type / colour / backgrounds, pictures, every control (hover, click, destination), effects, and
@@ -172,6 +176,7 @@ class Asset(BaseModel):
     kind: str  # logo | product-image | copy | pricing | other
     path_or_text: str
     note: str = ""
+    upload_id: str | None = None  # text extracted from a real session attachment
 
 
 class HealAttempt(BaseModel):
@@ -199,6 +204,7 @@ class PipelineState(BaseModel):
 
     # B4
     assets: list[Asset] = Field(default_factory=list)
+    attachments: list[dict] = Field(default_factory=list)  # validated file metadata; bytes stay on disk
     references: list[Reference] = Field(default_factory=list)
     assets_confirmed: bool = False  # user said "that's all I have"
 
@@ -208,6 +214,8 @@ class PipelineState(BaseModel):
     design_md: str | None = None
     product_md: str | None = None
     plan_md: str | None = None
+    # Creative B5: validated model decisions, reused by planning, rendering, copy and visual review.
+    creative_direction: dict | None = None
 
     # B7
     plan_approved: bool = False
