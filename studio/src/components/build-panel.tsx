@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Card } from "@/components/ui/card";
 import type { CloneVerdict, CompareResult, CompareSection, PipelineState } from "@/components/pipeline-console";
 
 type Props = { state: PipelineState; notice: string | null; running: boolean };
@@ -41,9 +44,7 @@ export function BuildPanel({ state, notice, running }: Props) {
               {checked.size}/{planned.length} · {progress}%
             </span>
           </div>
-          <div className="h-1 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-            <div className="h-full bg-accent transition-[width] duration-500" style={{ width: `${progress}%` }} />
-          </div>
+          <Progress value={progress} aria-label="Tiến độ kiểm tra các section" className="h-1 bg-line" />
           <ol className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
             {planned.map((id, i) => {
               const s = checked.has(id) ? "checked" : done.has(id) ? "written" : "todo";
@@ -137,7 +138,7 @@ function QaPanel({ state }: { state: PipelineState }) {
   const tests = (state.qa_summary ?? "").split(" · ");
   const loops = state.heal_history?.length ?? 0;
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-line p-4" data-swarm-section="qa-report">
+    <Card className="gap-3 p-4" data-swarm-section="qa-report">
       <div className="flex items-baseline justify-between gap-4">
         <h3 className="text-sm font-medium">Master QA (B11)</h3>
         <span className={`font-mono text-xs ${state.qa_passed ? "text-accent" : "text-danger"}`}>
@@ -179,7 +180,7 @@ function QaPanel({ state }: { state: PipelineState }) {
           ))}
         </ul>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -249,11 +250,11 @@ function CompareRow({ s, open, onToggle, refSrc, builtSrc }: {
   const tone = s.score >= 90 ? "text-accent" : s.score >= 75 ? "text-fg" : "text-danger";
   return (
     <li className="flex flex-col gap-3 py-2">
-      <button type="button" onClick={onToggle} aria-expanded={open} data-swarm-id={`compare-${s.id}`} data-swarm-role="button"
+      <Button variant="ghost" type="button" onClick={onToggle} aria-expanded={open} data-swarm-id={`compare-${s.id}`} data-swarm-role="button"
         className="flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 text-left text-sm hover:bg-surface">
         <span className="truncate">{s.name || s.id}</span>
         <span className={`font-mono text-xs ${tone}`}>{Math.round(s.score)}%</span>
-      </button>
+      </Button>
       {open && (
         <div className="flex flex-col gap-3 px-2">
           <div className="grid grid-cols-2 gap-2">

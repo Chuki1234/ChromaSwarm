@@ -58,8 +58,13 @@ class Model:
         self.width = float(self.box.get("width") or 1440)
         self.height = float(self.box.get("height") or 0)
         self.owned = section.owned or {}
+        self.copy = copy
+        self.uploaded_images = [src for src in copy.images if src.startswith(("/media/", "/images/"))]
+        self.is_brand_section = section.id in ("site-header", "site-footer")
         self.words = _Words(copy, section.structure, section.id)
         rows = [dict(r) for r in self.spec.get("components", [])]
+        self.picture_slots = {(r["x"], r["y"], r["w"], r["h"]): i
+                              for i, r in enumerate(r for r in rows if r["kind"] == "image")}
         area = self.width * max(self.height, 1)
         self.background = [r for r in rows if r["kind"] in ("image", "card") and r["w"] * r["h"] >= 0.5 * area]
         rows = [r for r in rows if r not in self.background]
@@ -146,6 +151,9 @@ class Model:
         return list(dict.fromkeys(t["t"] for t in found))
 
     def picture(self, r: dict) -> str | None:
+        if self.uploaded_images and not (self.is_brand_section and r["w"] <= 120):
+            index = self.picture_slots.get((r["x"], r["y"], r["w"], r["h"]), 0)
+            return self.uploaded_images[index % len(self.uploaded_images)]
         x0, y0 = (self.box.get("left") or 0) + r["x"], (self.box.get("top") or 0) + r["y"]
         return next((p["src"] for p in self.owned.get("pics", []) if _center_in(p, x0, y0, r["w"], r["h"], 8)), None)
 
@@ -353,7 +361,9 @@ def _nav(m: Model, st: Style, js, s: Section) -> tuple[str, str, str]:
     switch = next((r for r in right if r.get("click") in ("dialog", "toggle", "content")), None)
     ctas = [r for r in right if r is not switch]
     parts = ['<a href="#" className="cl-brand" data-swarm-id="nav-logo" data-swarm-role="link">']
-    if logo:
+    if m.copy.logo:
+        parts.append(f'<img className="brand-logo" src={{{js(m.copy.logo, "logo_src")}}} alt={{{js(m.copy.brand, "brand")}}} />')
+    elif logo:
         parts.append(_img(js, m.picture(logo), logo, eager=True).replace('className="cl-img"', 'className="cl-logo"').replace('className="cl-skel"', 'className="cl-logo cl-skel"'))
     parts.append('<span className="cl-brand-text">')
     if brand:
@@ -709,7 +719,10 @@ def _footer(m: Model, st: Style, js, s: Section) -> tuple[str, str, str]:
                       f'{_t(js, m.text(r), "link")}</a></li>' for k, r in enumerate(col))
         cols_jsx.append(f'<nav className="cl-fcol">' + (f'<p className="{st.tok(h)}">{_t(js, m.text(h, "head"), "heading")}</p>' if h else "")
                         + f'<ul>{lis}</ul></nav>')
-    brand = ('<div className="cl-fbrand">' + (_img(js, m.picture(logo), logo).replace('className="cl-img"', 'className="cl-logo"').replace('className="cl-skel"', 'className="cl-logo cl-skel"') if logo else "")
+    logo_markup = (_img(js, m.picture(logo), logo).replace('className="cl-img"', 'className="cl-logo"').replace('className="cl-skel"', 'className="cl-logo cl-skel"') if logo else "")
+    if m.copy.logo:
+        logo_markup = f'<img className="brand-logo" src={{{js(m.copy.logo, "logo_src")}}} alt={{{js(m.copy.brand, "brand")}}} />'
+    brand = ('<div className="cl-fbrand">' + logo_markup
              + (f'<span className="{st.tok(brand_text)}">{_t(js, m.text(brand_text), "brand")}</span>' if brand_text else "") + "</div>")
     giant = next((r for r in m.loose if r["kind"] == "heading" and m.size(r) >= 96), None)
     # Decorative (faint by design): drawn by CSS from an attribute, so it is not page text.

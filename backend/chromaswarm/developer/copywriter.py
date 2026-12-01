@@ -22,6 +22,7 @@ import logging
 import re
 
 from chromaswarm.agents.llm import JSONChat, LLMConfig, LLMError, OpenAICompatChat
+from chromaswarm.agents.knowledge import context as knowledge_context
 from chromaswarm.developer.content import PageCopy
 from chromaswarm.developer.industry import BY_LABEL, pack_for as industry_pack, stray
 from chromaswarm.engines.presets import THEMES, Theme
@@ -74,7 +75,7 @@ def copy_key(state: PipelineState) -> str:
     """What the copy is written from: a change to any of it rewrites the copy."""
     src = [state.raw_prompt, state.pillars.scope, state.pillars.theme, state.domain, state.selected_page,
            [a.path_or_text for a in state.assets if a.kind in ("copy", "pricing", "other")], state.plan_feedback,
-           state.real_content]
+           state.real_content, state.creative_direction if state.mode != "clone" else None, state.attachments]
     return hashlib.sha1(json.dumps(src, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
 
 
@@ -99,6 +100,7 @@ def facts_for(state: PipelineState, base: PageCopy) -> dict:
                       "categories": len(base.categories), "faqs": len(base.faqs)},
         "ban_mau_hien_tai": {"headline": base.headline, "items": [i.name for i in base.items],
                              "faqs": [q for q, _ in base.faqs]},
+        "huong_thiet_ke": state.creative_direction if state.mode != "clone" else None,
     }
 
 
@@ -220,7 +222,8 @@ class Copywriter:
         user = json.dumps(facts, ensure_ascii=False)
         for attempt in (1, 2):  # one retry with the validation error spelled out
             try:
-                raw = self.chat.complete_json(SYSTEM, user, max_tokens=3000)
+                system = SYSTEM + ("\n\n" + knowledge_context("copywriter") if state.mode != "clone" else "")
+                raw = self.chat.complete_json(system, user, max_tokens=3000)
                 return validate(raw, base, facts)
             except (LLMError, ValueError, TypeError, KeyError, IndexError) as e:
                 log.warning("copywriter attempt %d rejected: %s", attempt, e)

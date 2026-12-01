@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from chromaswarm.agents.consultant import fold
 from chromaswarm.agents.layout_library import catalogue, explain
 from chromaswarm.agents.llm import JSONChat, LLMError
+from chromaswarm.agents.knowledge import context as knowledge_context
 
 log = logging.getLogger(__name__)
 
@@ -151,9 +152,7 @@ class LLMChat:
     def __init__(self, chat: JSONChat, kb_path: Path = KB):
         self.chat = chat
         self.name = f"llm:{chat.model}"
-        text = kb_path.read_text(encoding="utf-8") if kb_path.exists() else ""
-        cut = text.find("## CHƯƠNG 4")
-        self.kb = text[: cut if cut > 0 else 20000]  # ch.1-3: consulting, design maths, anti-slop
+        self.kb = knowledge_context("chat", root=kb_path.parent)
 
     def respond(self, step, question, pillars, design_summary, history, message) -> ChatTurn:
         q = question or {}

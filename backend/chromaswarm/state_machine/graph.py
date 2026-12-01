@@ -50,6 +50,8 @@ from chromaswarm.clone.reader import clone_limits, guess_domain, motion_summary,
 from chromaswarm.developer.i18n import normalise
 from chromaswarm.build.runtime import SectionCheck
 from chromaswarm.agents.brief import Brief, mode_from_background
+from chromaswarm.attachments import apply_to_state as apply_attachments
+from chromaswarm.agents.creative_director import CreativeDirector, input_key as direction_key, render as render_direction
 from chromaswarm.developer.content import build_copy, site_name
 from chromaswarm.developer.copywriter import copy_key
 from chromaswarm.developer.industry import pack_for as industry_pack
@@ -118,6 +120,9 @@ class Deps(BaseModel):
     # async (url, boxes) -> MotionReport; None = real Playwright check, skipped when a fake reader is injected
     motion_check: Any = None
     sketch_check: Any = None  # async (url, boxes, components, out_dir) -> dict; None = real check with the real reader
+    # async (url, models, out_dir) -> list[scene dict]: the user's own page's canvases captured (clone/scene3d.py);
+    # None = real capture with the real reader, skipped with a fake one
+    scene_capture: Any = None
     build: Any = None  # BuildRuntime for B8-B10; None stops after approval (B1-B7 only)
     brief_reader: Any = None  # (prompt) -> agents.brief.Brief | None; None = never read a brief
     copywriter: Any = None  # (state, base PageCopy) -> validated copy dict | None; None = rule-based copy
@@ -126,6 +131,7 @@ class Deps(BaseModel):
     stylist: Any = None  # developer/stylist.Stylist: composition (B10) and critic-driven refine (B11); None = templates only
     section_eye: Any = None  # qa/section_eye.SectionEye: each section shot and judged right after it is built
     compose: bool = False  # B10 blind composition layer (off: it broke QA in every live run; the eyes fix by sight)
+    creative_director: Any = None  # (state) -> validated Creative direction; None = offline rules
 
 
 PILLAR_LABELS = {"theme": "Phong cách", "layout": "Bố cục", "color": "Màu sắc", "margins": "Khoảng cách",
@@ -270,6 +276,11 @@ def handover_options(p: PipelineState) -> list[dict]:
 def build_graph(deps: Deps | None = None, checkpointer=None):
     deps = deps or Deps()
     agent: ConsultantAgent = deps.consultant
+
+    def _copy(state: GraphState) -> PipelineState:
+        p = state.pipeline.model_copy(deep=True)
+        apply_attachments(p, deps.artifacts_root)
+        return p
 
     def write_artifact(p: PipelineState, name: str, content: str) -> None:
         folder = deps.artifacts_root / p.session_id / "artifacts"
@@ -420,12 +431,29 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         p.clone.sections = sections
         p.clone.motion_checked = True
         p.clone.motion_report = report.model_dump()
+        capture = scene_capture()
+        if p.clone.owned and report.models and capture:
+            # The user's own page: its canvases captured as they are (Three.js scene, Spline, or a video loop).
+            try:
+                out = deps.artifacts_root / p.session_id / "artifacts" / "scene3d"
+                p.clone.scenes = await capture(p.clone.url, [m.model_dump() for m in report.models], out)
+            except Exception as e:  # never blocks the clone: the canvases get labelled frames instead
+                log.warning("scene capture failed for %s: %s", p.clone.url, e)
+                p.clone.scenes = []
         if sketch_check():
             p.clone.sketched = False  # next pass: the sketch (draw what was read, check it, measure the gaps)
             return {"pipeline": p, "notice": motion_check_summary(report) + " Tiếp theo: vẽ sketch từ những gì đã đọc và đối chiếu với trang thật."}
         analyse_top_down(p)
         p.advance()
         return {"pipeline": p, "notice": motion_check_summary(report)}
+
+    def scene_capture():
+        if deps.scene_capture:
+            return deps.scene_capture
+        if deps.clone_reader is not None:
+            return None  # a fake reading: nothing real to capture
+        from chromaswarm.clone.scene3d import capture_scenes
+        return capture_scenes
 
     def sketch_check():
         if deps.sketch_check:
@@ -501,6 +529,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 sec["motion_params"] = {**(sec.get("motion_params") or {}), effect: params}
             sec["links"] = spec.controls(sec["id"])
             sec["paint"] = spec.layers(sec["id"])
+            sec["models"] = spec.models(sec["id"])
             design = p.clone.design or {}
             spec_sec = next((d for d in design.get("sections", []) if d["id"] == sec["id"]), None)
             if spec_sec:  # the template's numbers (clone_templates): this section's spec + the page's tokens
@@ -568,7 +597,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             if answer == "confirm":
                 p.clone = p.clone.model_copy(update={"owner_confirmed": True})
                 return {"pipeline": p, "notice": None}
-            p.clone = p.clone.model_copy(update={"owner_confirmed": False, "owned": False, "content": None})
+            p.clone = p.clone.model_copy(update={"owner_confirmed": False, "owned": False, "content": None, "scenes": []})
+            try:  # the spec was decided at B2 for an owned page: decide again without its words, photos and scenes
+                spec = build_spec(p.clone)
+                p.clone.spec = spec.model_dump()
+                apply_spec(p, spec)
+                write_brief(p)
+            except Exception as e:
+                log.warning("clone spec rebuild failed: %s", e)
             return {"pipeline": p, "notice": "Đã bỏ chữ và ảnh của trang mẫu; chỉ dựng lại cấu trúc và phong cách."}
         if p.mode is BuildMode.CLONE and p.clone and p.clone.analysed:
             # Measured on the reference page, not guessed; the user reviews them at B7.
@@ -753,8 +789,19 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         return {"pipeline": p, "notice": notice}
 
     # ---------------------------------------------------------------- B5
+    async def prepare_direction(p: PipelineState) -> None:
+        if p.mode is not BuildMode.CREATIVE:
+            return
+        if p.creative_direction and p.creative_direction.get("input_key") == direction_key(p):
+            return
+        director = deps.creative_director or CreativeDirector()
+        p.creative_direction = await asyncio.to_thread(director, p)
+        write_artifact(p, "CREATIVE_DIRECTION.md", render_direction(p.creative_direction))
+        write_artifact(p, "creative-direction.json", json.dumps(p.creative_direction, ensure_ascii=False, indent=2))
+
     async def b5(state: GraphState) -> dict:
         p = _copy(state)
+        await prepare_direction(p)
         dna: StyleDNA | None = None
         url = next((str(r.url) for r in p.references if r.url), None)
         if url and deps.scrape:
@@ -784,6 +831,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         elif phil is not None:
             log.warning("LLM philosophy cited numbers outside the engine facts; using the default")
         p.design_md = render_design_md(spec)
+        if p.mode is BuildMode.CREATIVE and p.creative_direction:
+            p.design_md += "\n\n" + render_direction(p.creative_direction)
         if p.mode is BuildMode.CLONE and p.clone and p.clone.design:
             # Clone: DESIGN.md is the reference's design, extracted backwards (every number measured on it);
             # the engine's tokens follow as the technical appendix the build's CSS variables come from.
@@ -798,8 +847,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         return {"pipeline": p}  # keep a B7 notice ("đã đổi ...") visible through B5/B6
 
     # ---------------------------------------------------------------- B6
-    def b6(state: GraphState) -> dict:
+    async def b6(state: GraphState) -> dict:
         p = _copy(state)
+        await prepare_direction(p)  # B12 -> next page enters B6 directly, keeping the shared tokens.
         project = site_name(p)
         spec = build_design_spec(design_inputs(p, project))
         theme = Theme(p.pillars.theme)
@@ -822,6 +872,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             text="Đây là bộ 3 tài liệu cho trang này. Bạn duyệt để bắt đầu dựng, hoặc ghi rõ điều muốn đổi.",
         ).model_dump())
         data = answer if isinstance(answer, dict) else {"approve": False, "feedback": str(answer)}
+        if data.get("approve") is True and p.attachments != state.pipeline.attachments:
+            p.request_plan_changes()
+            return {"pipeline": p, "notice": "Tài nguyên vừa thay đổi. Đã cập nhật kế hoạch với file mới; bạn xem và duyệt lại nhé."}
         changed: list[str] = []
         if isinstance(data.get("spec"), dict) and p.mode is BuildMode.CLONE and p.clone and p.clone.spec:
             # The user's decisions on the CloneSpec (e.g. skip a section): the plan and the brief follow.
@@ -961,7 +1014,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     base = build_copy(p.model_copy(update={"page_copy": None}))
                     p.page_copy = await asyncio.to_thread(deps.copywriter, p, base)
                     p.page_copy_key = key
-            own_photos = bool(shared_photos(p))  # photos attached to single items leave the rest to the bot
+            own_photos = bool(shared_photos(p)) or any(a.get("kind") == "image" for a in p.attachments)  # photos attached to single items leave the rest to the bot
             if deps.photo_bot and p.mode is not BuildMode.CLONE and not own_photos and not p.preview_url:
                 key = photo_key(p)
                 if p.page_photos_key != key:  # once per project brief: the bot searches and looks at photos
@@ -1168,6 +1221,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             # Design critic (vision model): QA proves the page is not wrong, this grades how good it looks.
             if critic := getattr(deps.build, "critique", None):
                 context = f"{p.raw_prompt or ''} · trang {p.selected_page or ''} · phong cách {p.pillars.theme}"
+                if p.mode is BuildMode.CREATIVE and p.creative_direction:
+                    context += "\n\nApproved Creative direction:\n" + render_direction(p.creative_direction)
                 if c := await critic(p.session_id, context):
                     p.design_score = c.overall
                     p.design_critique = [f"{i.where}: {i.problem} → {i.fix}" for i in c.issues]

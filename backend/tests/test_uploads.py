@@ -68,7 +68,7 @@ def test_own_photos_and_logo_replace_stock_on_the_page(tmp_path):
     copy = build_copy(p)
     assert copy.images == [f"/images/{photo.name}"] and copy.logo == f"/images/{logo.name}"
     nav = render_section(NAV, copy).content
-    assert f'const LOGO = "/images/{logo.name}"' in nav and 'alt={BRAND} className="nav-logo-img"' in nav
+    assert f"/images/{logo.name}" in nav and 'className="brand-logo"' in nav and "alt={BRAND}" in nav
     assert "LOGO" not in render_section(NAV, copy.model_copy(update={"logo": ""})).content
 
 

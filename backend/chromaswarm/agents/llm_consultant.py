@@ -20,6 +20,7 @@ import logging
 from chromaswarm.agents.consultant import HEX, PILLAR_QUESTIONS, RuleBasedConsultant, merge_color, named_color
 from chromaswarm.agents.layout_library import STYLES
 from chromaswarm.agents.llm import JSONChat, LLMError
+from chromaswarm.agents.knowledge import context as knowledge_context
 from chromaswarm.engines.design_spec import Philosophy
 from chromaswarm.engines.palette import Mode
 from chromaswarm.state_machine.pipeline_state import Domain, Pillars
@@ -181,7 +182,7 @@ class LLMConsultant(RuleBasedConsultant):
                   "statement: 1 câu (tối đa 40 từ) nói tinh thần thiết kế gắn với khách hàng và hành động chính. "
                   "principles: đúng 3 nguyên tắc, mỗi nguyên tắc 1 câu cụ thể có thể kiểm chứng trên giao diện. "
                   'Chỉ trả về JSON: {"statement": "...", "principles": ["...", "...", "..."]}')
-        data = self._ask(system, facts)
+        data = self._ask(system + "\n\n" + knowledge_context("philosophy"), facts)
         if data is None:
             return None
         try:

@@ -261,15 +261,16 @@ def test_end_to_end_real_next_app(tmp_path):
     assert set(p.sections_checked) == set(p.sections_planned)
     assert p.qa_passed, p.qa_failures  # the generated page passes all 4 Master QA tests
     assert not p.heal_history, p.heal_history  # ...on the first pass: codegen itself meets the standard
-    assert any("qua MCP" in m for m in p.motion_effects)  # B8.1 ran through the Motion MCP server
+    # B8.1 on a Creative page is GSAP / Three.js (motion_js), each effect listed once in content/motion.ts;
+    # the MCP CSS effects stay with Clone (test_motion.py)
+    assert any("GSAP" in m for m in p.motion_effects)
     p2 = second["pipeline"]
     assert p2.build_error is None, p2.build_error
     assert p2.page_routes == {"landing": "/", "home": "/home"} and p2.preview_url.endswith("/home")
     assert p2.qa_passed, p2.qa_failures
     app = tmp_path / "ws" / "e2e" / "app"
     assert (app / "app/page.tsx").exists() and (app / "app/home/page.tsx").exists()
-    assert "data-swarm-page" in (app / "app/motion.css").read_text()
-    assert (app / "app/motion.css").read_text().count("/* fx */") == 2  # one block per effect, no duplicates
+    assert (app / "content/motion.ts").read_text().count('"feature-story"') == 1
     # The header's links live in the landing page's content file (the page is a fill-in template).
     assert '"/home"' in (app / "content/landing.ts").read_text()
     assert 'content["site-header"]' in (app / "components/sections/landing/SiteHeaderSection.tsx").read_text()

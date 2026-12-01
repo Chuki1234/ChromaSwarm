@@ -56,8 +56,9 @@ class MotionItem(BaseModel):
 
 
 class Model3D(BaseModel):
-    """A canvas on the reference (3D scene, WebGL animation): what the rebuild cannot redraw, measured so the
-    template keeps a placeholder of exactly its size and the user knows how it behaves."""
+    """A canvas on the reference (3D scene, WebGL animation), measured so the rebuild draws it at exactly its
+    place and size: a labelled frame (someone else's page) or the captured scene itself (the user's own page,
+    clone/scene3d.py)."""
     section: str
     top: int
     left: int
@@ -70,6 +71,13 @@ class Model3D(BaseModel):
     colour: str  # dominant colour (hex)
     dark: bool
     how: str
+    id: str = ""  # "<section>-3d-<n>", stable across the build
+    x: int = 0  # place inside its section (px, the section's own top-left)
+    y: int = 0
+    behind: bool = False  # under the section's words / covering it: a background, drawn behind the content
+    fixed: bool = False  # position: fixed on the reference (stays put while the page scrolls)
+    decorative: bool = False  # aria-hidden on the reference
+    observed: bool = True  # motion / pointer measured (the first canvases only; the rest are framed, not watched)
 
 
 class MotionReport(BaseModel):
@@ -230,12 +238,26 @@ def add_intro(report: MotionReport, boxes: dict[str, dict], loaded: dict) -> Non
     report.has_motion = report.has_motion or bool(intro or loops)
 
 
-CANVAS_JS = r"""() => [...document.querySelectorAll("canvas")].map(c => {
-  const r = c.getBoundingClientRect();
-  let webgl = false;
-  try { webgl = !!(c.getContext("webgl2") || c.getContext("webgl")); } catch (e) {}
-  return { top: Math.round(r.top + scrollY), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height), webgl };
-}).filter(c => c.w >= 150 && c.h >= 150)"""
+CANVAS_JS = r"""() => {
+  const words = [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, p, a, button, li, span")]
+    .filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()))
+    .map(e => e.getBoundingClientRect()).filter(q => q.width > 0 && q.height > 0);
+  return [...document.querySelectorAll("canvas")].map(c => {
+    const r = c.getBoundingClientRect();
+    let webgl = false;
+    // A canvas that already holds a 2D context answers null here: only a WebGL one is WebGL.
+    try { webgl = !!(c.getContext("webgl2") || c.getContext("webgl")); } catch (e) {}
+    let fixed = false;
+    for (let e = c; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).position === "fixed") { fixed = true; break; }
+    // Words drawn over it: the canvas is the background of what is written there.
+    const under = words.some(q => { const cx = q.left + q.width / 2, cy = q.top + q.height / 2;
+      return cx > r.left && cx < r.right && cy > r.top && cy < r.bottom; });
+    return { top: Math.round(r.top + scrollY), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height), webgl,
+             fixed, under, decorative: !!c.closest("[aria-hidden=true]") };
+  }).filter(c => c.w >= 150 && c.h >= 150);
+}"""
+WATCHED = 6  # canvases watched for motion / pointer (each takes ~2s); every canvas is framed
+FRAMED = 24
 
 DIFF_JS = r"""async (shots) => {
   // Pixel difference between consecutive screenshots of one canvas + its dominant colour (in the browser).
@@ -255,11 +277,24 @@ DIFF_JS = r"""async (shots) => {
 
 
 async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model3D]:
-    """Watch every large canvas for a moment: does it move on its own, does it follow the mouse."""
+    """Frame every large canvas at its place in its section; watch the first ones for a moment: does it move
+    on its own, does it follow the mouse."""
     import base64
     out: list[Model3D] = []
-    for c in (await page.evaluate(CANVAS_JS))[:6]:
+    per_section: dict[str, int] = {}
+    for n, c in enumerate((await page.evaluate(CANVAS_JS))[:FRAMED]):
         sid = next((k for k, b in boxes.items() if b["top"] <= c["top"] + c["h"] / 2 <= b["top"] + max(b["height"], 1)), "page")
+        box = boxes.get(sid) or {"top": 0, "left": 0, "width": 1440, "height": c["h"]}
+        k = per_section[sid] = per_section.get(sid, 0) + 1
+        covers = c["w"] * c["h"] >= 0.8 * float(box.get("width") or 1440) * float(box.get("height") or 1)
+        place = {"id": f"{sid}-3d-{k}", "x": round(c["left"] - float(box.get("left") or 0)), "y": round(c["top"] - float(box.get("top") or 0)),
+                 "behind": bool(c.get("under") or covers), "fixed": bool(c.get("fixed")), "decorative": bool(c.get("decorative"))}
+        if n >= WATCHED:
+            kind = "mô hình 3D (WebGL)" if c["webgl"] else "hình vẽ canvas"
+            out.append(Model3D(section=sid, top=c["top"], left=c["left"], w=c["w"], h=c["h"], webgl=c["webgl"],
+                               animating=False, motion=0.0, pointer=False, colour="#808080", dark=False, observed=False,
+                               how=f"{kind.capitalize()} {c['w']}×{c['h']}px (chưa quan sát chuyển động).", **place))
+            continue
         await page.evaluate("(y) => scrollTo(0, y)", max(0, c["top"] - 120))
         await asyncio.sleep(0.5)
         top = await page.evaluate("(y) => y - scrollY", c["top"])
@@ -289,11 +324,11 @@ async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model
         how = (f"{kind.capitalize()} {c['w']}×{c['h']}px, "
                + (f"tự chuyển động liên tục (~{round(motion * 100)}% điểm ảnh đổi mỗi 0,4s)" if animating else "đứng yên khi không tương tác")
                + (", phản ứng khi rê chuột" if pointer else ", không phản ứng khi rê chuột")
-               + f", tông {'tối' if idle['lum'] < 0.35 else 'sáng'} (màu chủ đạo {idle['colour']}). "
-               + "Chưa vẽ lại được bằng CSS: bản dựng chừa đúng khung này.")
+               + f", tông {'tối' if idle['lum'] < 0.35 else 'sáng'} (màu chủ đạo {idle['colour']})"
+               + (", làm nền cho nội dung" if place["behind"] else "") + ".")
         out.append(Model3D(section=sid, top=c["top"], left=c["left"], w=c["w"], h=c["h"], webgl=c["webgl"],
                            animating=animating, motion=round(motion, 3), pointer=pointer, colour=idle["colour"],
-                           dark=idle["lum"] < 0.35, how=how))
+                           dark=idle["lum"] < 0.35, how=how, **place))
     return out
 
 

@@ -86,7 +86,7 @@ def site_info(copy, real: dict | None) -> SiteInfo:
     bank = real.get("bank")
     desc = " ".join(f"{copy.headline}. {copy.subhead}".split())
     return SiteInfo(
-        name=copy.brand, description=desc[:160], image=copy.images[0] if copy.images else "", logo=copy.logo,
+        name=copy.brand, description=desc[:160], image=copy.images[0] if copy.images else "", logo=copy.logo or "",
         address=address, hours=hours,
         map=f"https://www.google.com/maps/search/?api=1&query={quote(address)}" if address else "",
         phone=ch.phone, zalo=ch.zalo, email=ch.email,

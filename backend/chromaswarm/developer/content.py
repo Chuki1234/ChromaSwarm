@@ -49,6 +49,8 @@ class PageCopy(BaseModel):
     footer_line: str
     tabs: list[tuple[str, str]]
     images: list[str] = []  # Clone mode, owned site: the reference's own photos (used before tonal placeholders)
+    logo: str | None = None  # the user's logo (composer attachment, else the B4 upload); the brand name otherwise
+    videos: list[str] = []
     quotes: list[tuple[str, str]] = []  # (quote, who) — sample testimonials, clearly marked as samples
     usp: list[str] = []  # brand promises (brief), shown in the usp strip
     quiz_options: list[str] = []  # choices of the interactive picker (brief), e.g. skin types
@@ -63,7 +65,6 @@ class PageCopy(BaseModel):
     preview_nav: list[str] = []
     preview_figures: list[tuple[str, str]] = []
     preview_rows: list[tuple[str, str, str]] = []
-    logo: str = ""  # the user's uploaded logo, served from the app ("/images/logo-….png"); the brand name otherwise
     contact: str = ""  # the owner's contact line (B4): address, hours, phone — shown on the contact page
     routes: dict[str, str] = {}  # built pages, sitemap slug -> route (content/routes.ts)
     more_href: str = "#details"  # the secondary CTA ("Xem chi tiết"): the story rows, else the part after the hero
@@ -541,12 +542,13 @@ def _build_copy(state: PipelineState) -> PageCopy:
         copy = copy.model_copy(update={**en, "lang": lang, "nav_links": nav_links(state, en["nav"])})
     clone = state.clone
     if state.selected_page == "clone" and clone and clone.owned and clone.content:
-        return owned_clone_copy(copy, clone.content)
+        return with_attachment_media(owned_clone_copy(copy, clone.content), state.attachments)
     # A Clone never adds pictures the reference did not have: its picture slots stay exact-size skeletons
     # (the Art placeholder) until the user brings their own (B4 uploads).
     is_clone = state.selected_page == "clone" and clone is not None
     own = [public_path(f) for f in shared_photos(state)]
-    if state.domain is Domain.SAAS and not own_files(state, "product-image") and state.selected_page != "clone":
+    if state.domain is Domain.SAAS and not own_files(state, "product-image") and state.selected_page != "clone" \
+            and not any(a.get("kind") == "image" for a in state.attachments):  # a real screenshot beats a drawn one
         copy = copy.model_copy(update={"product_ui": True})
     if logos := own_files(state, "logo"):
         copy = copy.model_copy(update={"logo": public_path(logos[0])})
@@ -569,7 +571,20 @@ def _build_copy(state: PipelineState) -> PageCopy:
         # first are clear placeholders (never the reference's text, never a name guessed from the prompt).
         copy = copy.model_copy(update=CLONE_PLACEHOLDERS if lang == "vi" else CLONE_PLACEHOLDERS_EN)
         copy = user_clone_content(copy, clone.user_texts, clone.user_images)
-    return copy
+    return with_attachment_media(copy, state.attachments)
+
+
+def with_attachment_media(copy: PageCopy, attachments: list[dict]) -> PageCopy:
+    media = {kind: [f"/media/{a['filename']}" for a in attachments if a.get("kind") == kind]
+             for kind in ("image", "logo", "video")}
+    update = {}
+    if media["image"]:
+        update["images"] = media["image"]
+    if media["logo"]:
+        update["logo"] = media["logo"][0]
+    if media["video"]:
+        update["videos"] = media["video"]
+    return copy.model_copy(update=update)
 
 
 def item_photos(state: PipelineState, copy: PageCopy) -> PageCopy:

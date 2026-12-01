@@ -184,3 +184,25 @@ def test_next_pages_keep_the_style():
     p = state_for("linear-style", "catalog")
     assert p.step is Step.B1_READ_PROMPT and page_sections(p) == page_sections(state_for(None, "catalog"))
     assert design_inputs(p, "P").layout_style == "linear-style"  # composed by app/layout.css on every page
+
+
+def test_the_creative_director_keeps_the_opening_of_a_named_style():
+    from chromaswarm.agents.creative_director import CreativeDirector, fallback, validate, variants
+    p = state_for("apple-minimalism", mode="creative")
+    hero = next(s for s in page_sections(p) if s.id == "hero")
+    assert variants(p, hero) == ["hero-centered"]  # the model may not trade it for another hero
+    d = fallback(p)
+    assert validate(d.model_dump(), p)
+    p.creative_direction = CreativeDirector()(p)
+    assert [(s.id, s.structure) for s in page_sections(p)] == [(x.id, x.structure) for x in d.sections]
+
+
+def test_files_from_the_chat_bar_beat_the_stock_photos_and_the_drawn_interface():
+    from chromaswarm.developer.content import build_copy
+    p = state_for("linear-style", attachments=[
+        {"id": "a", "name": "man-hinh.png", "filename": "a.png", "kind": "image"},
+        {"id": "b", "name": "logo.svg", "filename": "b.svg", "kind": "logo"}])
+    p.domain = "saas"
+    copy = build_copy(p)
+    assert copy.images == ["/media/a.png"] and copy.logo == "/media/b.svg" and not copy.product_ui
+    assert copy.site["logo"] == "/media/b.svg"
