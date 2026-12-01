@@ -260,6 +260,7 @@ class PipelineState(BaseModel):
     # B4 (Creative): the business's real content in the user's words (developer/real_content.py,
     # RealContent dump). None = not asked yet / skipped; it replaces sample copy in content.build_copy.
     real_content: dict | None = None
+    item_photos: dict[str, dict] | None = None  # item name -> photo found for it (photo_bot.for_items)
     page_photos: list[dict] | None = None  # photo bot (developer/photo_bot.py): url, creator, license…
     page_photos_key: str | None = None
     # B5: Style DNA read by a vision model from the uploaded reference screenshot (design/reference_vision.py)

@@ -152,7 +152,7 @@ ANTI_SLOP_RULES: list[str] = [
     "No default indigo/purple/pink gradients on text or buttons; monochrome OKLCH depth or a <12% radial glow in brand hue.",
     "No repeated 'centered title + 3 identical icon cards' sections; vary rhythm (60/40 splits, tabs, numbered lists, bento).",
     "No center-everything: center only short headings with <= 2 lines (< 65ch); long text left-aligned.",
-    "No decorative emoji/icons on every heading; icons only for navigation or state.",
+    "No decorative emoji/icons on every heading; icons stand for something concrete (logo, contact, delivery, a step).",
     "No heavy default shadows (shadow-lg/xl); use surface contrast + 1px borders, multi-layer shadows at 0.03-0.06.",
     "No generic copy ('nâng tầm trải nghiệm', lorem ipsum, John Doe); concrete prices, specs, categories.",
     "Exactly 1 primary + 1 secondary CTA per viewport.",

@@ -52,6 +52,7 @@ return JSON only:
 {"queries": ["<1-3 English words>", ...4 queries: most specific first, the last a broad one (e.g. "tea")],
  "must_show": "<English, 2-5 words: the SUBJECT only (e.g. 'bonsai tree', 'oolong tea'), never a setting or pose>",
  "must_not": "<English: look-alikes to reject, e.g. for oolong tea: matcha, green tea powder, latte art>"}
+If the brief says what the photos should show or feel like, that comes first.
 Queries name the actual product and its real context (ingredients, how it is used, where it is made),
 never abstract ideas ("luxury", "success"), never people's faces as the subject.
 For software or a service, search the customer's real work it serves, not offices: an inventory app ->
@@ -82,15 +83,23 @@ def enabled() -> bool:
     return os.environ.get("CHROMASWARM_PHOTO_BOT", "1") != "0" and os.environ.get("CHROMASWARM_STOCK_PHOTOS", "1") != "0"
 
 
+def photo_wishes(state: PipelineState) -> str:
+    """What the user asked of the photos, in their words (later requests last)."""
+    return " · ".join(x for x in state.plan_feedback if re.search(r"ảnh|hình|photo|picture|image", x, re.I))[-400:]
+
+
 def photo_key(state: PipelineState) -> str:
-    src = [state.raw_prompt, (state.brief or {}).get("products"), (state.brief or {}).get("brand"), str(state.domain)]
+    src = [photo_wishes(state), state.raw_prompt, (state.brief or {}).get("products"), (state.brief or {}).get("brand"), str(state.domain)]
     return hashlib.sha1(json.dumps(src, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
 
 
 def brief_text(state: PipelineState) -> str:
     b = state.brief or {}
     parts = [state.raw_prompt or "", b.get("brand") or "", ", ".join(b.get("products") or []),
-             ", ".join(b.get("categories") or []), state.pillars.scope or ""]
+             ", ".join(b.get("categories") or []), state.pillars.scope or "",
+             str((state.real_content or {}).get("offer") or ""),
+             ", ".join(str(i.get("name") or "") for i in (state.real_content or {}).get("items") or [] if isinstance(i, dict)),
+             f"PHOTO REQUEST FROM THE USER: {w}" if (w := photo_wishes(state)) else ""]
     return " · ".join(p for p in parts if p)
 
 
@@ -216,6 +225,36 @@ class PhotoBot:
             return None  # curated photos exist for this topic: they are better than generated ones
         return (found or []) + self.generate(state, MIN_KEEP - len(found or [])) or None
 
+    def for_items(self, state: PipelineState, names: list[str]) -> dict[str, dict]:
+        """One photo per named item: one text call (names -> search words), the free-licence search, one look at all
+        candidates. Only what the look approves is used; an item without one keeps the drawn placeholder."""
+        try:
+            plan = self.text.complete_json(ITEM_QUERY_SYSTEM, json.dumps({"business": brief_text(state)[:300], "items": names}, ensure_ascii=False), max_tokens=500)
+            queries = plan.get("queries") or {}
+            shown: list[tuple[str, dict, str]] = []
+            for name in names:
+                q = queries.get(name)
+                if not isinstance(q, str) or not q.strip():
+                    continue
+                for cand, img in self.fetch(self.search([q])[:ITEM_CANDIDATES]):
+                    shown.append((name, cand, img))
+            if not shown:
+                return {}
+            listing = "\n".join(f"{i + 1}. candidate for “{name}”" for i, (name, _, _) in enumerate(shown))
+            verdict = self.vision.complete_json(ITEM_LOOK_SYSTEM, f"Business: {brief_text(state)[:300]}\n{listing}", images=[img for *_, img in shown], max_tokens=400)
+            picks, out, used = verdict.get("picks") or {}, {}, set()
+            for name in names:
+                n = picks.get(name)
+                i = int(n) - 1 if isinstance(n, (int, float)) or str(n or "").isdigit() else -1
+                if 0 <= i < len(shown) and shown[i][0] == name and shown[i][1]["url"] not in used:
+                    out[name] = {k: shown[i][1].get(k) for k in ("url", "creator", "license", "source", "needs_credit")}
+                    used.add(shown[i][1]["url"])
+            log.info("photo bot: %d/%d items got a photo", len(out), len(names))
+            return out
+        except (LLMError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as e:
+            log.warning("photo bot: no item photos (%s)", e)
+            return {}
+
     def generate(self, state: PipelineState, n: int) -> list[dict]:
         """Images made for the brief when nothing real fits; labelled as AI-generated."""
         from chromaswarm.developer.uploads import GENERATED, save
@@ -275,6 +314,16 @@ class PhotoBot:
         except (LLMError, ValueError, TypeError, KeyError, httpx.HTTPError) as e:
             log.warning("photo bot: using curated topic photos (%s)", e)
             return None
+
+
+ITEM_CANDIDATES = 4
+ITEM_QUERY_SYSTEM = """For each item a small business sells, give 1-3 English words that find a stock photo of exactly that thing
+(the product itself, not a mood). JSON only: {"queries": {"<item name as given>": "<words>"}}"""
+ITEM_LOOK_SYSTEM = """You are a photo editor for a shop page. Each numbered photo is a candidate for the item named beside it.
+Pick for each item the one photo that clearly shows that item as a customer would expect it, sharp and clean, with no
+readable brand name, logo, watermark or overlaid text; never a dirty, half-eaten, empty or used item, never a dated
+amateur snapshot. Photos on one page sit side by side: prefer those with similar light and background. Leave an item out when no candidate truly shows it: a wrong product
+is worse than none. JSON only: {"picks": {"<item name as given>": <photo number>}}"""
 
 
 SUBJECT_SYSTEM = """List what website photos for this brief should show, as short English noun phrases

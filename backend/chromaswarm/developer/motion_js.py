@@ -147,6 +147,18 @@ export function mountScene(host: HTMLElement): () => void {
     new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.25 }));
   scene.add(form, halo);
   let visible = true;
+  let paused = false;
+  const vi = document.documentElement.lang !== "en";
+  const stop = document.createElement("button");  // anything that moves on its own can be stopped (WCAG 2.2.2)
+  stop.type = "button";
+  stop.className = "btn-link scene-pause";
+  const say = () => {
+    stop.textContent = paused ? (vi ? "Chạy tiếp" : "Resume") : (vi ? "Dừng chuyển động" : "Pause motion");
+    stop.setAttribute("aria-pressed", String(paused));
+  };
+  stop.addEventListener("click", () => { paused = !paused; say(); });
+  say();
+  host.append(stop);
   let frame = 0;
   let pointerX = 0;
   const size = () => {
@@ -160,7 +172,7 @@ export function mountScene(host: HTMLElement): () => void {
   };
   const tick = () => {
     frame = requestAnimationFrame(tick);
-    if (!visible) return;
+    if (!visible || paused) return;
     form.rotation.x += 0.0015;
     form.rotation.y += 0.0025 + pointerX * 0.002;
     halo.rotation.x = 1.2 + pointerX * 0.1;
@@ -181,6 +193,7 @@ export function mountScene(host: HTMLElement): () => void {
     window.removeEventListener("pointermove", onPointer);
     renderer.dispose();
     canvas.remove();
+    stop.remove();
     host.classList.remove("has-scene");
   };
 }
@@ -193,5 +206,6 @@ SCENE_CSS = """
 .scene-3d { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
 /* Never behind the words: the scene fades out over the headline column and stays off phones. */
 .scene-3d { -webkit-mask-image: linear-gradient(to right, transparent 0 58%, #000 88%); mask-image: linear-gradient(to right, transparent 0 58%, #000 88%); }
-@media (max-width: 1023px) { .scene-3d { display: none; } }
+.scene-pause { position: absolute; right: 16px; bottom: 16px; z-index: 2; padding: 0 8px; color: var(--text-secondary); font-size: var(--text-caption); }
+@media (max-width: 1023px) { .scene-3d, .scene-pause { display: none; } }
 """

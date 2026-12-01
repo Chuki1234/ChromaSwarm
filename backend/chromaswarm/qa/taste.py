@@ -13,6 +13,12 @@ USER_DISLIKES = [
     "Generic stock photos (office meetings, people at laptops) for a product that is not about offices.",
     "Copy that sounds machine-written: stock phrases (nâng tầm, đẳng cấp, seamless, unlock), formula lines "
     "(\"Sẵn sàng…?\", \"chỉ mất một phút\", \"không chỉ… mà còn\"), emoji, or ratings and client counts nobody supplied.",
+    "A headline that does not say what is sold when read alone (\"Rang mỗi tuần, gửi tới nhà bạn\").",
+    "An empty or tinted box where a product photo belongs, or a photo of something other than the item named under it.",
+    "No logo mark and no icons anywhere: the page reads as a bare template.",
+    "A huge photo beside one short line of text: short points belong together beside one photo.",
+    "Controls drawn by the operating system (select list, number arrows, date picker) instead of by the site.",
+    "A product photo that does nothing when pressed, or a form that moves when a field is pressed.",
     "A closing call-to-action or footer that looks bare (one line and a button floating on the left with empty space).",
 ]
 

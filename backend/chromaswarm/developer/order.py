@@ -80,9 +80,9 @@ def contact_lines(contact: str) -> list[tuple[str, str]]:
 
 
 VI = dict(
-    at="lúc", total="Tổng cộng", payment="Thanh toán", receive="Cách nhận hàng", close="Đóng", item="Chọn", qty="Số lượng", date="Ngày", time="Giờ", party="Số người",
+    at="lúc", total="Tổng cộng", payment="Thanh toán", receive="Cách nhận hàng", close="Đóng", item="Chọn", qty="Số lượng", less="Bớt một", more="Thêm một", pick_date="Chọn ngày", pick_time="Chọn giờ", date="Ngày", time="Giờ", party="Số người",
     pickup="Nhận tại cửa hàng", ship="Giao tận nơi", address="Địa chỉ giao", name="Họ và tên",
-    phone="Số điện thoại", contact="Số điện thoại hoặc email", note="Ghi chú (không bắt buộc)", submit="Gửi",
+    required="* là ô cần điền", phone="Số điện thoại", contact="Số điện thoại hoặc email", note="Ghi chú (không bắt buộc)", submit="Gửi",
     sending="Đang gửi…", hint="Cửa hàng gọi lại hoặc nhắn tin để xác nhận trước khi làm.",
     err_item="Chọn một mục.", err_when="Chọn ngày.", err_past="Ngày này đã qua, chọn từ hôm nay trở đi.",
     err_time="Chọn giờ.", err_party="Nhập số người, từ 1 đến 50.", err_name="Nhập tên để cửa hàng gọi bạn.",
@@ -96,9 +96,9 @@ VI = dict(
     copied="Đã chép nội dung đơn — dán vào tin nhắn.", order_for="Đơn đặt tại", again="Đặt thêm",
 )
 EN = dict(
-    at="at", total="Total", payment="Payment", receive="How you get it", close="Close", item="Choose", qty="Quantity", date="Date", time="Time", party="Guests",
+    at="at", total="Total", payment="Payment", receive="How you get it", close="Close", item="Choose", qty="Quantity", less="One less", more="One more", pick_date="Choose a date", pick_time="Choose a time", date="Date", time="Time", party="Guests",
     pickup="Pick up in store", ship="Deliver to me", address="Delivery address", name="Full name",
-    phone="Phone number", contact="Phone or email", note="Note (optional)", submit="Send",
+    required="* marks a required field", phone="Phone number", contact="Phone or email", note="Note (optional)", submit="Send",
     sending="Sending…", hint="We call or message you to confirm before we start.",
     err_item="Choose one.", err_when="Choose a date.", err_past="That date has passed; choose today or later.",
     err_time="Choose a time.", err_party="Enter the number of guests, 1 to 50.", err_name="Enter your name so we can reach you.",
@@ -158,12 +158,16 @@ def order_file(spec: OrderSpec):
     return WorkspaceFile(path="content/order.ts", content=(
         "// Form đặt hàng / đặt lịch mở từ nút chính. Sửa chữ trong dấu ngoặc kép; đổi số điện thoại, Zalo, email\n"
         "// ở mục channels. Đơn gửi tới app/api/orders (xem HUONG_DAN.md, mục Nhận đơn).\n"
-        f"export const ORDER = {json.dumps(data, ensure_ascii=False, indent=2)};\n"))
+        "type Order = { kind: string; brand: string; title: string; item_label: string; items: [string, string][]; item_required: boolean;\n"
+        "  qty: boolean; when: string; time: boolean; party: boolean; delivery: boolean; cart: string;\n"
+        "  channels: { phone: string; zalo: string; email: string }; labels: Record<string, string> };\n"
+        f"export const ORDER: Order = {json.dumps(data, ensure_ascii=False, indent=2)};\n"))
 
 
 ORDER_DIALOG_TSX = r'''"use client";
 
 import { useEffect, useRef, useState } from "react";
+import { dayOptions, Select, Stepper, timeOptions } from "@/components/Controls";
 import { ORDER } from "@/content/order";
 
 const EVENT = "chromaswarm:order";
@@ -239,6 +243,22 @@ export function Undelivered({ summary, id, title }: { summary: string; id: strin
   );
 }
 
+/** A required field says so before anything is sent. */
+export function Req() {
+  return <span className="req" aria-hidden="true"> *</span>;
+}
+
+// What the visitor typed, kept in this tab only until the order is sent: leaving the page and coming back loses nothing.
+const DRAFT = "chromaswarm:order-draft";
+type Draft = { open: boolean; item: string; qty: number; date: string; time: string; party: string; delivery: "pickup" | "ship";
+  address: string; name: string; phone: string; note: string };
+function readDraft(): Draft | null {
+  try { return JSON.parse(sessionStorage.getItem(DRAFT) || "null"); } catch { return null; }
+}
+function writeDraft(d: Draft | null) {
+  try { if (d) sessionStorage.setItem(DRAFT, JSON.stringify(d)); else sessionStorage.removeItem(DRAFT); } catch { /* private mode */ }
+}
+
 type Field = "item" | "date" | "time" | "party" | "address" | "name" | "phone";
 type Errors = Partial<Record<Field, string>>;
 
@@ -278,25 +298,41 @@ export function OrderDialog() {
   function edit<T>(field: Field, set: (v: T) => void) {
     return (v: T) => { set(v); setErrors((e) => (e[field] ? { ...e, [field]: undefined } : e)); };
   }
+  // ...and a wrong format is told when the visitor leaves the field, not only after pressing send
+  const onBlur = (field: Field, value: string) => () => {
+    if (value.trim()) setErrors((e) => ({ ...e, [field]: check()[field] }));
+  };
   const fmtDate = (d: string) => (d && ORDER.labels.at === "lúc" ? d.split("-").reverse().join("/") : d);
 
   function close() {
+    const d = readDraft();
+    if (d) writeDraft({ ...d, open: false });
     setOpen(false);
-    opener.current?.focus();
+    opener.current?.focus({ preventScroll: true });
   }
 
   useEffect(() => {
     const onOpen = (e: Event) => {
       const want = (e as CustomEvent<{ item?: string }>).detail?.item;
       opener.current = document.activeElement as HTMLElement | null;
-      setItem(want && ORDER.items.some(([n]) => n === want) ? want : ORDER.item_required ? ORDER.items[0]?.[0] ?? "" : "");
+      const d = readDraft();
+      if (d) { setQty(d.qty); setDate(d.date); setTime(d.time); setParty(d.party); setDelivery(d.delivery);
+        setAddress(d.address); setName(d.name); setPhone(d.phone); setNote(d.note); }
+      setItem(want && ORDER.items.some(([n]) => n === want) ? want : d?.item || (ORDER.item_required ? ORDER.items[0]?.[0] ?? "" : ""));
       setErrors({});
       setState("form");
       setOpen(true);
     };
     window.addEventListener(EVENT, onOpen);
+    // back to a form left half filled: it is open again, as it was left
+    if (readDraft()?.open && (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "back_forward") openOrder();
     return () => window.removeEventListener(EVENT, onOpen);
   }, []);
+
+  useEffect(() => {
+    if (!open || state !== "form" || !(name || phone || note || address || date)) return;
+    writeDraft({ open: true, item, qty, date, time, party, delivery, address, name, phone, note });
+  }, [open, state, item, qty, date, time, party, delivery, address, name, phone, note]);
 
   useEffect(() => {
     // a link to #dat-hang (the menu's "Đặt trước", or "/#dat-hang" from another page) opens the form
@@ -312,7 +348,7 @@ export function OrderDialog() {
 
   useEffect(() => {
     if (!open) return;
-    panel.current?.querySelector<HTMLElement>("select, input, textarea")?.focus();
+    panel.current?.querySelector<HTMLElement>("[role=combobox], input, textarea")?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     document.addEventListener("keydown", onKey);
     const overflow = document.body.style.overflow;
@@ -363,14 +399,14 @@ export function OrderDialog() {
     const sent = await sendOrder({ source: "order", item, qty: ORDER.qty ? qty : undefined, date, time,
       party: ORDER.party ? Number(party) : undefined, delivery: ORDER.delivery ? delivery : undefined, address, name,
       contact: phone, note });
-    if (sent.ok) { setCode(sent.id); setState("done"); return; }
+    if (sent.ok) { writeDraft(null); setCode(sent.id); setState("done"); return; }
     if (sent.errors) { focusError.current = true; setErrors(sent.errors); setState("form"); return; }
     setState("offline");
   }
 
   const ch = ORDER.channels;
   const reach = <Reach summary={summary} />;
-  const err = (f: Field) => errors[f] && <p id={`order-${f}-err`} className="t-caption field-error">{errors[f]}</p>;
+  const err = (f: Field) => errors[f] && <p id={`order-${f}-err`} className="t-caption field-error" role="alert">{errors[f]}</p>;
   const invalid = (f: Field) => ({ "aria-invalid": !!errors[f], "aria-describedby": errors[f] ? `order-${f}-err` : undefined });
 
   return (
@@ -380,7 +416,7 @@ export function OrderDialog() {
         <div className="order-head">
           <h2 id="order-title" className="t-h3">{ORDER.title}</h2>
           <button type="button" className="icon-btn order-close" aria-label={L.close} data-swarm-id="order-close" data-swarm-role="button"
-            onClick={close}>×</button>
+            onClick={close}><svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
         </div>
         {state === "done" ? (
           <div className="stack" role="status">
@@ -396,56 +432,42 @@ export function OrderDialog() {
         ) : (
           <form className="stack order-form" noValidate onSubmit={submit}>
             {ORDER.items.length > 0 && (
-              <div className="order-row">
-                <label className="field">
-                  <span className="t-body">{ORDER.item_label}</span>
-                  <select className="input" value={item} onChange={(e) => edit("item", setItem)(e.target.value)} {...invalid("item")}
-                    data-swarm-id="order-item" data-swarm-role="input">
-                    {!ORDER.item_required && <option value="">—</option>}
-                    {ORDER.items.map(([n, p]) => <option key={n} value={n}>{p ? `${n} — ${p}` : n}</option>)}
-                  </select>
+              <div className={ORDER.qty ? "order-row order-item-row" : "order-item-row"}>
+                <div className="field">
+                  <Select id="order-item" label={ORDER.item_label} required={ORDER.item_required} value={item} onChange={edit("item", setItem)}
+                    options={[...(ORDER.item_required ? [] : [{ value: "", label: "—" }]), ...ORDER.items.map(([n, p]) => ({ value: n, label: n, hint: p }))]}
+                    invalid={!!errors.item} describedBy={errors.item ? "order-item-err" : undefined} />
                   {err("item")}
-                </label>
-                {ORDER.qty && (
-                  <label className="field order-qty">
-                    <span className="t-body">{L.qty}</span>
-                    <input className="input" type="number" inputMode="numeric" min={1} max={50} value={qty}
-                      onChange={(e) => setQty(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
-                      data-swarm-id="order-qty" data-swarm-role="input" />
-                  </label>
-                )}
+                </div>
+                {ORDER.qty && <Stepper id="order-qty" label={L.qty} value={qty} onChange={setQty} less={L.less} more={L.more} />}
               </div>
             )}
             {ORDER.when && (
               <div className="order-row">
-                <label className="field">
-                  <span className="t-body">{ORDER.when}</span>
-                  <input className="input" type="date" min={today()} value={date} onChange={(e) => edit("date", setDate)(e.target.value)}
-                    {...invalid("date")} data-swarm-id="order-date" data-swarm-role="input" />
+                <div className="field">
+                  <Select id="order-date" label={ORDER.when} required value={date} onChange={edit("date", setDate)} options={dayOptions(L.at === "lúc" ? "vi" : "en")}
+                    placeholder={L.pick_date} invalid={!!errors.date} describedBy={errors.date ? "order-date-err" : undefined} />
                   {err("date")}
-                </label>
+                </div>
                 {ORDER.time && (
-                  <label className="field">
-                    <span className="t-body">{L.time}</span>
-                    <input className="input" type="time" value={time} onChange={(e) => edit("time", setTime)(e.target.value)}
-                      {...invalid("time")} data-swarm-id="order-time" data-swarm-role="input" />
+                  <div className="field">
+                    <Select id="order-time" label={L.time} required value={time} onChange={edit("time", setTime)} options={timeOptions()}
+                      placeholder={L.pick_time} invalid={!!errors.time} describedBy={errors.time ? "order-time-err" : undefined} />
                     {err("time")}
-                  </label>
+                  </div>
                 )}
               </div>
             )}
             {ORDER.party && (
-              <label className="field">
-                <span className="t-body">{L.party}</span>
-                <input className="input" type="number" inputMode="numeric" min={1} max={50} value={party}
-                  onChange={(e) => edit("party", setParty)(e.target.value)} {...invalid("party")} data-swarm-id="order-party" data-swarm-role="input" />
+              <div className="field">
+                <Stepper id="order-party" label={L.party} required value={Number(party) || 1} onChange={(v) => edit("party", setParty)(String(v))} less={L.less} more={L.more} />
                 {err("party")}
-              </label>
+              </div>
             )}
             {ORDER.delivery && (
               <fieldset className="field order-delivery">
                 <legend className="t-body">{L.receive}</legend>
-                <div className="row">
+                <div className="order-choices">
                   {(["pickup", "ship"] as const).map((v) => (
                     <label key={v} className="order-choice">
                       <input type="radio" name="delivery" value={v} checked={delivery === v} onChange={() => setDelivery(v)}
@@ -458,25 +480,25 @@ export function OrderDialog() {
             )}
             {ORDER.delivery && delivery === "ship" && (
               <label className="field">
-                <span className="t-body">{L.address}</span>
+                <span className="t-body">{L.address}<Req /></span>
                 <input className="input" value={address} onChange={(e) => edit("address", setAddress)(e.target.value)} autoComplete="street-address"
-                  {...invalid("address")} data-swarm-id="order-address" data-swarm-role="input" />
+                  {...invalid("address")} required onBlur={onBlur("address", address)} data-swarm-id="order-address" data-swarm-role="input" />
                 {err("address")}
               </label>
             )}
             <div className="order-row">
               <label className="field">
-                <span className="t-body">{L.name}</span>
+                <span className="t-body">{L.name}<Req /></span>
                 <input className="input" value={name} onChange={(e) => edit("name", setName)(e.target.value)} autoComplete="name"
-                  {...invalid("name")} data-swarm-id="order-name" data-swarm-role="input" />
+                  {...invalid("name")} required data-swarm-id="order-name" data-swarm-role="input" />
                 {err("name")}
               </label>
               <label className="field">
-                <span className="t-body">{ORDER.kind === "lead" ? L.contact : L.phone}</span>
+                <span className="t-body">{ORDER.kind === "lead" ? L.contact : L.phone}<Req /></span>
                 <input className="input" value={phone} onChange={(e) => edit("phone", setPhone)(e.target.value)}
                   type={ORDER.kind === "lead" ? "text" : "tel"} inputMode={ORDER.kind === "lead" ? "email" : "tel"}
                   autoComplete={ORDER.kind === "lead" ? "email" : "tel"}
-                  {...invalid("phone")} data-swarm-id="order-phone" data-swarm-role="input" />
+                  {...invalid("phone")} required onBlur={onBlur("phone", phone)} data-swarm-id="order-phone" data-swarm-role="input" />
                 {err("phone")}
               </label>
             </div>
@@ -485,7 +507,7 @@ export function OrderDialog() {
               <textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500}
                 data-swarm-id="order-note" data-swarm-role="input" />
             </label>
-            <p className="t-caption muted">{L.hint}</p>
+            <p className="t-caption muted">{L.required}. {L.hint}</p>
             <button type="submit" className="btn btn-primary" disabled={state === "sending"}
               data-swarm-id="order-submit" data-swarm-role="button">{state === "sending" ? L.sending : L.submit}</button>
           </form>
@@ -605,15 +627,24 @@ ORDER_CSS = """
 .order-close { font-size: var(--text-h3); line-height: 1; }
 .order-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .order-form { gap: 16px; }
-.order-row { display: grid; gap: 16px; }
+.order-row { display: grid; gap: 16px; align-items: start; }
 @media (min-width: 560px) { .order-row { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); } }
-.order-qty { max-width: 160px; }
+@media (min-width: 560px) { .order-row.order-item-row { grid-template-columns: minmax(0, 1fr) 168px; } }
 .field { display: flex; flex-direction: column; gap: 8px; min-width: 0; border: 0; padding: 0; margin: 0; }
-.field .input { width: 100%; }
-.field-error { color: var(--danger); }
-.order-delivery .row { gap: 16px; }
-.order-choice { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; cursor: pointer; }
-.order-choice input { width: 20px; height: 20px; accent-color: var(--action, var(--text-primary)); }
+.field .input { width: 100%; flex: none; }
+html { scrollbar-gutter: stable; }  /* opening the form hides the page's scrollbar: the page must not jump sideways */
+.field-error { color: var(--danger); font-weight: 600; }
+.req { color: inherit; }
+.order-choices { display: grid; gap: 8px; }
+@media (min-width: 420px) { .order-choices { grid-template-columns: 1fr 1fr; } }
+.order-choice { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 12px 16px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--bg-elevated); cursor: pointer; }
+.order-choice:hover { border-color: var(--text-secondary); }
+.order-choice:has(input:checked) { border-color: var(--action-ink); box-shadow: inset 0 0 0 1px var(--action-ink); }
+.order-choice input { appearance: none; flex: none; width: 20px; height: 20px; margin: 0; border: 1px solid var(--border-strong); border-radius: 999px;
+  background: var(--bg-elevated); cursor: pointer; }
+.order-choice input:checked { border: 6px solid var(--action-ink); }
+.order-choice:has(input:focus-visible) { outline: 2px solid var(--action-ink); outline-offset: 2px; }
 .order-summary { white-space: pre-wrap; margin: 0; padding: 16px; border-radius: var(--radius-sm);
   background: var(--bg-surface); border: 1px solid var(--border-subtle); font-family: inherit; }
 .order-channels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

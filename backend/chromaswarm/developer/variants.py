@@ -52,16 +52,13 @@ VARIANTS: dict[str, list[Variant]] = {
 {{sel}} .split {{ grid-template-columns: 5fr 7fr; }}
 }}"""),
     ],
+    # removed after looking at them on a real page (2026-12-01): a "lead figure" that left four ragged baselines,
+    # and a stacked FAQ that left half the page empty
     "inline-metrics": [
         Variant(name="ruled", label="số liệu chia bằng đường mảnh", css="""
 {sel} .metrics { gap: 0; border-top: 1px solid var(--border-subtle); }
 {sel} .metric { padding-block: 24px; padding-inline: 24px; border-left: 1px solid var(--border-subtle); }
 {sel} .metric dd { margin-top: 4px; }"""),
-        Variant(name="lead-figure", label="một con số dẫn dắt", css=f"""
-{D} {{
-{{sel}} .metrics {{ grid-template-columns: 2fr 1fr 1fr 1fr; align-items: end; }}
-{{sel}} .metric:first-child dt {{ font-size: var(--text-h1); }}
-}}"""),
     ],
     "alternating-z": [
         Variant(name="one-side", label="ảnh cùng một phía, không zig-zag", css=f"""
@@ -77,18 +74,14 @@ VARIANTS: dict[str, list[Variant]] = {
 }}"""),
     ],
     "bento": [
-        Variant(name="even-grid", label="lưới đều 3 cột", css=f"""
+        Variant(name="even-grid", label="lưới đều, không lẻ ô", css=f"""
 {D} {{
 {{sel}} .bento {{ grid-template-columns: repeat(3, 1fr); }}
 {{sel}} .bento-wide {{ grid-column: auto; }}
+{{sel}} .bento:has(> :nth-child(4):last-child) {{ grid-template-columns: repeat(2, 1fr); }}
 }}"""),
     ],
     "accordion": [
-        Variant(name="stacked", label="tiêu đề trên, câu hỏi dưới", css=f"""
-{D} {{
-{{sel}} .split {{ grid-template-columns: 1fr; }}
-}}
-{{sel}} .faq {{ max-width: 72ch; }}"""),
         Variant(name="narrow-head", label="cột tiêu đề hẹp hơn", css=f"""
 {D} {{
 {{sel}} .split {{ grid-template-columns: 4fr 8fr; }}

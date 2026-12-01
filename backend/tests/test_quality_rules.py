@@ -205,10 +205,15 @@ def test_story_rows_do_not_show_the_cards_photos_again():
     copy = build_copy(_bakery())
     assert copy.spare_images is not None and len(copy.spare_images) < 3  # bakery: 6 photos, hero + 4 cards
     rows = _section("alternating-z", copy, "feature-story")
-    assert "z-list" in rows and "<Art" not in rows  # numbered text columns instead
+    cards = {(i.image or "").split("?")[0] for i in copy.items}
+    if copy.spare_images:  # short points beside one photo no card shows
+        assert "story-points" in rows and rows.count("<Art") == 1 and copy.spare_images[0].split("?")[0] not in cards
+    none = _section("alternating-z", copy.model_copy(update={"spare_images": []}), "feature-story")
+    assert "z-list" in none and "<Art" not in none  # no free photo at all: text columns
     roomy = copy.model_copy(update={"spare_images": ["https://images.unsplash.com/a", "https://images.unsplash.com/b",
                                                      "https://images.unsplash.com/c"]})
-    assert "src={PICS[i]}" in _section("alternating-z", roomy, "feature-story")
+    long = [(t, "Một đoạn kể đủ dài để đứng cạnh một tấm ảnh lớn: " * 5) for t, _ in roomy.story]
+    assert "src={PICS[i]}" in _section("alternating-z", roomy.model_copy(update={"story": long}), "feature-story")
 
 
 def test_notes_start_with_a_capital():

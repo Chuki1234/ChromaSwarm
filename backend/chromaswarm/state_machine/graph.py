@@ -56,7 +56,7 @@ from chromaswarm.developer.content import build_copy, site_name
 from chromaswarm.developer.copywriter import copy_key
 from chromaswarm.developer.industry import pack_for as industry_pack
 from chromaswarm.developer.real_content import fields as real_fields, parse as parse_real
-from chromaswarm.developer.photo_bot import photo_key
+from chromaswarm.developer.photo_bot import photo_key, photo_wishes
 from chromaswarm.developer.uploads import own_files, shared_photos
 from chromaswarm.developer.motion_js import js_effects
 from chromaswarm.developer.stylist import validate_css
@@ -1015,11 +1015,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     p.page_copy = await asyncio.to_thread(deps.copywriter, p, base)
                     p.page_copy_key = key
             own_photos = bool(shared_photos(p)) or any(a.get("kind") == "image" for a in p.attachments)  # photos attached to single items leave the rest to the bot
-            if deps.photo_bot and p.mode is not BuildMode.CLONE and not own_photos and not p.preview_url:
+            if deps.photo_bot and p.mode is not BuildMode.CLONE and not own_photos and (not p.preview_url or photo_wishes(p)):
                 key = photo_key(p)
                 if p.page_photos_key != key:  # once per project brief: the bot searches and looks at photos
                     p.page_photos = await asyncio.to_thread(deps.photo_bot, p)
-                    p.page_photos_key = key
+                    p.page_photos_key, p.item_photos = key, None
+            if deps.photo_bot and hasattr(deps.photo_bot, "for_items") and p.mode is not BuildMode.CLONE and p.item_photos is None:
+                # every item on the page gets a photo of its own: what the curated set cannot show is searched by name
+                # (build_copy with an empty result first: what the curated set does show is not searched)
+                bare = [i.name for i in build_copy(p.model_copy(update={"item_photos": {}})).items if i.image in ("", "-", None)][:8]
+                p.item_photos = (await asyncio.to_thread(deps.photo_bot.for_items, p, bare)) if bare else {}
             if not p.preview_url:
                 generated = [x["url"] for x in p.page_photos or [] if str(x.get("url", "")).startswith("uploads/")]
                 files = [f for x in own_files(p, "product-image") + own_files(p, "logo") + generated

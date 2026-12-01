@@ -332,12 +332,13 @@ def restyle(sections: list, style_id: str | None, *, keep_order: bool, swaps: di
         for n, x in enumerate(out):
             if (kind := s.swap.get(x.id)) and kind in swaps:
                 out[n] = swaps[kind].model_copy(deep=True, update={"id": x.id, "name": x.name, "surface": x.surface})
-        if s.order and all(i in {x.id for x in out} for i in s.order):
-            by_id = {x.id: x for x in out}
-            slots = [n for n, x in enumerate(out) if x.id in s.order]
-            for n, i in zip(slots, s.order):
+        by_id = {x.id: x for x in out}
+        order = [i for i in s.order if i in by_id]  # a page without some of these sections keeps the others' order
+        if len(order) > 1:
+            slots = [n for n, x in enumerate(out) if x.id in order]
+            for n, i in zip(slots, order):
                 out[n] = by_id[i]
-            body = [x for x in out if x.id in s.order]
+            body = [x for x in out if x.id in order]
             for n, x in enumerate(body):  # plain / tinted rhythm follows the new order
                 x.surface = "alt" if n % 2 == 0 else None
     if any(a.structure == b.structure for a, b in zip(out, out[1:])):

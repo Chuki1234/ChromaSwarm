@@ -1,5 +1,9 @@
 # Báo cáo chế độ Creative — 30/11/2026
 
+> **Đo lại 2026-12-01:** đếm từng lệnh gọi (OpenRouter trả phí kèm câu trả lời), một trang Creative tốn **$0,022** (50 lệnh, 131.231 token vào, 15.541 token ra,
+> bot ảnh tắt) và **9,5 phút**. Khớp ước tính $0,015–0,022 bên dưới. Con số $0,28 từng ghi ở đây suy từ số dư nên không tin được;
+> số dư trên key giảm nhiều hơn tổng phí các lệnh đo được, chưa rõ lý do (`research/two-ai/BAO_CAO.md`, mục Chi phí).
+
 Nhánh `quoccuong`, commit `0aa8cb1` (đã gộp `main` mới nhất). PR: https://github.com/Chuki1234/ChromaSwarm/pull/3
 
 ## Tóm tắt

@@ -24,6 +24,7 @@ import re
 from chromaswarm.agents.llm import JSONChat, LLMConfig, LLMError, OpenAICompatChat
 from chromaswarm.agents.knowledge import context as knowledge_context
 from chromaswarm.developer.content import PageCopy
+from chromaswarm.developer.real_content import unbacked
 from chromaswarm.developer.industry import BY_LABEL, pack_for as industry_pack, stray
 from chromaswarm.engines.presets import THEMES, Theme
 from chromaswarm.qa.ai_tells import PHRASES_VI, find as ai_tells
@@ -42,12 +43,15 @@ Quy tắc bắt buộc:
 - "nganh" là loại hình kinh doanh: chỉ viết điều đúng với ngành đó (tiệm bánh không có "lắp đặt", "bảo hành").
 - "noi_dung_that" là nội dung THẬT của doanh nghiệp: dùng nó làm nguồn chính (mô tả, điểm khác biệt, sản phẩm,
   số liệu). Viết lại cho gọn và hay hơn nhưng giữ đúng ý và đúng con số; không thêm điều họ không nói.
+  Khi "noi_dung_that" có nội dung: KHÔNG viết bất kỳ cam kết, tiện nghi, nguyên liệu, quy trình, thời gian phản hồi hay
+  lời khen nào không nằm trong đó (ví dụ "không chất bảo quản", "phòng riêng", "xác nhận trong 15 phút").
 - Tiếng Việt chuẩn chính tả (sửa lỗi gõ của người dùng, ví dụ "máy tình" -> "máy tính").
 - KHÔNG dùng các cụm: """ + ", ".join(f'"{b}"' for b in BANNED) + """.
 - KHÔNG tự đặt ra giá tiền, thời gian giao/đổi trả/bảo hành hay phần trăm. Các con số loại này chỉ được lấy từ "du_kien".
 - KHÔNG viết theo công thức: câu hỏi "Sẵn sàng…?", "chỉ mất một phút / vài cú nhấp", "không chỉ… mà còn",
   "hơn cả…", "Tên thương hiệu, làm…". KHÔNG emoji, KHÔNG dấu chấm than. Viết câu khẳng định bình thường.
-- headline: một ý sắc, tối đa 9 từ, không dùng dấu phẩy nối hai vế kiểu công thức, không lặp tên thương hiệu.
+- headline: đọc MỘT MÌNH phải biết ngay doanh nghiệp bán / làm gì: có tên món, ngành hay dịch vụ ("cà phê rang", "gội đầu dưỡng sinh").
+  Sai: "Rang mỗi tuần, gửi tới nhà bạn" (rang gì?). Đúng: "Cà phê rang theo đơn từ Đà Lạt". Tối đa 9 từ, không dùng dấu phẩy nối hai vế kiểu công thức, không lặp tên thương hiệu.
 - eyebrow: nhãn ngắn phía trên headline (loại sản phẩm / tinh thần), không trùng headline.
 - brand: tên hiển thị ngắn trên thanh menu, 1-4 từ, lấy từ lời người dùng (không bịa tên riêng mới);
   nếu "brief_nguoi_dung" có brand thì dùng ĐÚNG tên đó. Tên sản phẩm / danh mục trong brief giữ nguyên.
@@ -68,7 +72,7 @@ Trả về JSON đúng dạng:
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 # Commercial claims: a number with a money / time / percent unit. Specs ("3 cổng USB") are fine.
-_CLAIM = re.compile(r"(\d+(?:[.,]\d+)*)\s*(?:₫|đ\b|vnđ|%|k\b|nghìn|ngàn|triệu|giờ|h\b|ngày|tuần|tháng|năm)", re.I)
+_CLAIM = re.compile(r"(\d+(?:[.,]\d+)*)\s*(?:₫|đ\b|vnđ|%|k\b|nghìn|ngàn|triệu|phút|giờ|h\b|ngày|tuần|tháng|năm)", re.I)
 
 
 def copy_key(state: PipelineState) -> str:
@@ -98,7 +102,7 @@ def facts_for(state: PipelineState, base: PageCopy) -> dict:
         "hinh_dang": {"story": len(base.story), "items": len(base.items),
                       "cards": 0 if _cards_are_items(base) else len(base.cards),
                       "categories": len(base.categories), "faqs": len(base.faqs)},
-        "ban_mau_hien_tai": {"headline": base.headline, "items": [i.name for i in base.items],
+        "ban_mau_hien_tai": {} if state.real_content else {"headline": base.headline, "items": [i.name for i in base.items],
                              "faqs": [q for q, _ in base.faqs]},
         "huong_thiet_ke": state.creative_direction if state.mode != "clone" else None,
     }
@@ -168,6 +172,7 @@ def validate(raw: dict, base: PageCopy, facts: dict) -> dict:
     def ok(text: str) -> bool:
         low = text.lower()
         return (not ai_tells(text) and "!" not in text and all(n in allowed for n in _CLAIM.findall(low))
+                and not (facts.get("noi_dung_that") and unbacked(text, mine))
                 and not stray(text, pack, mine))  # "lắp đặt tại nhà" on a bakery
 
     fallback = {"brand": base.brand, "eyebrow": "", "headline": base.headline, "subhead": base.subhead,
@@ -208,9 +213,30 @@ def _preview(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
     nav, figures, rows = strings(raw.get("nav"), 5, 1), strings(raw.get("figures"), 3, 2), strings(raw.get("rows"), 3, 3)
+    if figures and any("%" in v for f in figures for v in f):
+        return None  # a success rate beside the product reads as a claim about it
     if not (nav and figures and rows) or len({r[0] for r in rows}) < 3:
         return None
     return {"nav": nav, "figures": figures, "rows": rows}
+
+
+def subjects(facts: dict) -> list[str]:
+    """Words that say what the business sells or does, from the user's own text (accent-folded)."""
+    from chromaswarm.agents.consultant import fold
+    from chromaswarm.developer.photos import TOPICS
+    real = facts.get("noi_dung_that") or {}
+    said = fold(" ".join([str(facts.get("mo_ta_du_an") or ""), str(real.get("offer") or "")]))
+    out = [fold(w) for words, _ in TOPICS.values() for w in words if re.search(rf"\b{re.escape(fold(w))}\b", said)]
+    out += [" ".join(fold(i.get("name") or "").split()[:2]) for i in real.get("items") or []]
+    if m := re.search(r"\b(?:ban|rang|day|cham soc|sua|thiet ke|quan ly|dat lich|lam)\s+((?:\w+\s?){2})", said):
+        out.append(m.group(1).strip())
+    return [w for w in dict.fromkeys(out) if len(w) > 2 and w not in ("online", "app", "web")]
+
+
+def says_what(headline: str, facts: dict) -> bool:
+    from chromaswarm.agents.consultant import fold
+    words = subjects(facts)
+    return not words or any(re.search(rf"\b{re.escape(w)}\b", fold(headline)) for w in words)
 
 
 class Copywriter:
@@ -224,7 +250,13 @@ class Copywriter:
             try:
                 system = SYSTEM + ("\n\n" + knowledge_context("copywriter") if state.mode != "clone" else "")
                 raw = self.chat.complete_json(system, user, max_tokens=3000)
-                return validate(raw, base, facts)
+                out = validate(raw, base, facts)
+                if not says_what(out["headline"], facts):
+                    if attempt == 1:
+                        raise ValueError(f"headline “{out['headline']}” không cho biết bán gì; phải có một trong: {', '.join(subjects(facts)[:6])}")
+                    offer = str((facts.get("noi_dung_that") or {}).get("offer") or "").rstrip(".")
+                    out["headline"] = offer[:1].upper() + offer[1:] if offer and len(offer) <= LIMITS["headline"] else f"{base.cta} tại {out['brand']}"
+                return out
             except (LLMError, ValueError, TypeError, KeyError, IndexError) as e:
                 log.warning("copywriter attempt %d rejected: %s", attempt, e)
                 user = json.dumps({**facts, "loi_lan_truoc": str(e)[:200]}, ensure_ascii=False)

@@ -117,7 +117,11 @@ def _parse(css: str) -> list[tuple[str | None, str, str]]:
 
 # Controls keep the templates' own states (hover / active / focus / disabled): the layer never styles them.
 CONTROL = re.compile(r"(\bbutton\b|\.btn|\binput\b|\bselect\b|\btextarea\b|\ba\b(?![-\w])|\.tab\b|\.filter\b|\.icon-btn|"
-                     r"\.nav-link|\.link-arrow|:hover|:focus|:active)", re.I)
+                     r"\.nav-(?:link|toggle|cta|actions)|\.link-arrow|:hover|:focus|:active)", re.I)
+# Parts the templates finish on their own; a model's CSS there tore the facts strip and doubled the FAQ's lines (2026-12-01).
+# The hand-written variants may still style them.
+FINISHED = re.compile(r"(\.icon\b|\.icon-chip|\.brand-|\.metrics?\b|\.faq-item|\.select|\.stepper|\.photo-|\.hero-notes|"
+                      r"\.product-boxed|article\.product|\.story-points)")
 MULTI_COLUMN = re.compile(r"\b(repeat\(\s*([2-9]|\d{2})|\S+\s+\S+)", re.I)
 HEADING = re.compile(r"(\bh[1-4]\b|\.t-(display|h[1-4])|\.section-head|\.eyebrow)", re.I)
 
@@ -127,7 +131,7 @@ def _desktop_only(media: str | None) -> bool:
     return bool(m and m.group(1) == "min" and int(m.group(2)) >= 768)
 
 
-def validate_css(css: str, sections: list[str]) -> tuple[str, list[str]]:
+def validate_css(css: str, sections: list[str], model: bool = False) -> tuple[str, list[str]]:
     """Only rules this layer may contain; returns (clean css, what was dropped and why)."""
     known, rejected, blocks, count = set(sections), [], [], 0
     for media, selectors, body in _parse(css or ""):
@@ -140,7 +144,7 @@ def validate_css(css: str, sections: list[str]) -> tuple[str, list[str]]:
             m = SELECTOR.match(sel)
             if not m or m.group(1) not in known:
                 rejected.append(f"{sel}: selector phải bắt đầu bằng một section của trang")
-            elif CONTROL.search(m.group(2)):
+            elif CONTROL.search(m.group(2)) or model and FINISHED.search(m.group(2)):
                 rejected.append(f"{sel}: không chỉnh nút / link / ô nhập (giữ trạng thái hover, focus của template)")
             else:
                 good.append(sel)
@@ -230,7 +234,7 @@ class Stylist:
         except Exception as e:  # noqa: BLE001
             log.warning("stylist failed: %s", e)
             return None
-        css, rejected = validate_css(str((raw or {}).get("css") or ""), sections)
+        css, rejected = validate_css(str((raw or {}).get("css") or ""), sections, model=True)
         if not css.strip():
             return None
         notes = [n.strip()[:200] for n in (raw.get("notes") or []) if isinstance(n, str) and n.strip()][:8]

@@ -28,7 +28,10 @@ CDN = "https://images.unsplash.com/"
 TOPICS: dict[str, tuple[list[str], list[str]]] = {
     "coffee": (["cà phê", "cafe", "coffee", "espresso", "rang xay", "barista"],
                ["photo-1497935586351-b67a49e012bf", "photo-1511920170033-f8396924c348", "photo-1447933601403-0c6688de566e",
-                "photo-1587734195503-904fca47e0e9", "photo-1610632380989-680fe40816c6"]),
+                "photo-1587734195503-904fca47e0e9", "photo-1610632380989-680fe40816c6",
+                # chosen by eye on Unsplash 2026-12-01 (free licence): roasting, a bag of beans, a phin, cold brew
+                "photo-1511537190424-bbbab87ac5eb", "photo-1537130508299-46ab547b4be3", "photo-1562051036-e0eea191d42f",
+                "photo-1566813774208-5c5cba23205a", "photo-1765690835487-8da60d318d0f", "photo-1625126590447-cb769384e1f0"]),
     "tea": (["trà", "matcha", "tea", "trà sữa"],
             ["photo-1565117661210-fd54898de423", "photo-1515823064-d6e0c04616a7", "photo-1766426910014-63a302fa137e",
              "photo-1589698272390-0501a07619bb", "photo-1785711571852-8edfd71e92ef", "photo-1624893578106-a98840591afc"]),
@@ -141,6 +144,19 @@ def pick_topic(text: str, domain: Domain | None) -> str | None:
     return DOMAIN_TOPIC.get(domain) if domain else None
 
 
+# The wide opening photo follows what the business does, not only what it sells: a roastery opens on its roaster.
+HEROES: dict[str, list[tuple[re.Pattern, str]]] = {
+    "coffee": [(re.compile(r"xưởng|rang (?:cà phê|xay|mỗi|theo)|cà phê rang|roast", re.I), "photo-1511537190424-bbbab87ac5eb")],
+}
+
+
+def topic_ids(topic: str, text: str) -> list[str]:
+    """The topic's photos, the one that fits this business first (its hero)."""
+    ids = TOPICS[topic][1]
+    hero = next((pid for words, pid in HEROES.get(topic, []) if words.search(text or "")), ids[0])
+    return [hero, *[i for i in ids if i != hero]]
+
+
 def stock_photos(text: str, domain: Domain | None) -> list[str]:
     """Base URLs (the Art component adds width / srcset parameters)."""
     if not enabled():
@@ -148,7 +164,7 @@ def stock_photos(text: str, domain: Domain | None) -> list[str]:
     topic = pick_topic(text, domain)
     if not topic:
         return []
-    return [f"{CDN}{pid}?auto=format&fit=crop&q=80" for pid in TOPICS[topic][1]]
+    return [f"{CDN}{pid}?auto=format&fit=crop&q=80" for pid in topic_ids(topic, text)]
 
 
 # ------------------------------------------------------------------ photo per item
@@ -166,8 +182,13 @@ SUBJECTS: dict[str, list[str]] = {
     # coffee: 0 tools and latte, 1 espresso basket, 2 and 3 beans, 4 cup with beans
     "photo-1497935586351-b67a49e012bf": ["*", "latte", "cappuccino", "bạc xỉu", "cà phê sữa"],
     "photo-1511920170033-f8396924c348": ["espresso", "americano"],
-    "photo-1447933601403-0c6688de566e": ["hạt", "beans", "rang", "arabica", "robusta"],
-    "photo-1587734195503-904fca47e0e9": ["hạt", "beans", "rang xay"],
+    "photo-1447933601403-0c6688de566e": ["arabica", "hạt", "beans", "rang"],
+    "photo-1587734195503-904fca47e0e9": ["cà phê hạt", "hạt", "beans", "rang xay", "culi", "moka"],
+    "photo-1562051036-e0eea191d42f": ["robusta", "gói", "túi", "hạt", "beans"],
+    "photo-1566813774208-5c5cba23205a": ["phin", "cà phê đen"],
+    "photo-1765690835487-8da60d318d0f": ["cold brew", "ủ lạnh", "cà phê đá", "iced"],
+    "photo-1625126590447-cb769384e1f0": ["cà phê đá", "cold brew", "đá", "iced"],
+    "photo-1511537190424-bbbab87ac5eb": ["rang"], "photo-1537130508299-46ab547b4be3": ["rang"],
     "photo-1610632380989-680fe40816c6": ["*", "cà phê", "coffee", "cà phê đen", "phin"],
     # tea: every photo is matcha
     "photo-1565117661210-fd54898de423": ["matcha", "trà xanh"], "photo-1515823064-d6e0c04616a7": ["matcha latte", "matcha"],
@@ -213,12 +234,12 @@ def topic_of(text: str, domain: Domain | None) -> str | None:
     return pick_topic(text, domain) if enabled() else None
 
 
-def item_photos(topic: str, names: list[str]) -> list[str]:
+def item_photos(topic: str, names: list[str], text: str = "") -> list[str]:
     """A photo per item of a curated topic: the one that shows what the item's name says, else a scene of
     the trade, else NO_PHOTO. Never the hero photo (the topic's first), never one photo on two items, never
     another product ("Sourdough" never gets cupcakes). A photo's main subject (its first word) is matched
     first, so "Croissant bơ" keeps the croissant photo even when "Bánh mì hoa cúc" could also use it."""
-    ids = TOPICS[topic][1]
+    ids = topic_ids(topic, text)
     hero = ids[0]
     # A topic not labelled yet (spa, hotel…): its photos are scenes of the trade, any one fits any item.
     subjects = SUBJECTS if any(pid in SUBJECTS for pid in ids) else {pid: ["*"] for pid in ids}

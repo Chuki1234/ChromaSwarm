@@ -22,6 +22,8 @@ from chromaswarm.agents.planner import Section
 from chromaswarm.clone.fonts import google_css_url
 from chromaswarm.developer.i18n import localize_code, localize_value
 from chromaswarm.developer.content import PageCopy, guess_category
+from chromaswarm.developer.controls import CONTROLS_CSS, CONTROLS_TSX
+from chromaswarm.developer.icons import ICON_CSS, distinct, icon_tsx, meaning, paths
 from chromaswarm.developer.layouts import layout_css
 from chromaswarm.developer.surfaces import surface_css
 from chromaswarm.developer.measured import measurable, render_measured
@@ -197,7 +199,9 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
         WorkspaceFile(path="app/not-found.tsx", content=NOT_FOUND_TSX),
         WorkspaceFile(path="app/sitemap.ts", content=SITEMAP_TS),
         WorkspaceFile(path="app/robots.ts", content=ROBOTS_TS),
-        WorkspaceFile(path="app/icon.svg", content=icon_svg(project, _hex(spec, "accent"), _hex(spec, "accent-fg"))),
+        WorkspaceFile(path="app/icon.svg", content=icon_svg(project, _hex(spec, "accent"), _hex(spec, "accent-fg"), spec.inputs.mark)),
+        WorkspaceFile(path="components/Controls.tsx", content=CONTROLS_TSX),
+        WorkspaceFile(path="components/Icon.tsx", content=icon_tsx()),
         WorkspaceFile(path="app/quan-ly-don/page.tsx", content=ADMIN_PAGE_TSX),
         WorkspaceFile(path="middleware.ts", content=MIDDLEWARE_TS),
         WorkspaceFile(path="app/api/orders/route.ts", content=ORDER_ROUTE_TS),
@@ -402,10 +406,14 @@ def art_component(spec: DesignSpec, photos: list[str] | None = None) -> str:
     p = spec.palette
     s, e, b = p.get("bg-surface").hex, p.get("bg-elevated").hex, p.get("border-subtle").hex
     variants = []
+    # a frame without a photo shows what the business sells, drawn, instead of an empty box (Creative)
+    ink = p.get("text-secondary").hex
+    glyph = (f'<g transform="translate(292 392) scale(9)" fill="none" stroke="{ink}" stroke-opacity="0.55" stroke-width="0.9" '
+             f'stroke-linecap="round" stroke-linejoin="round"><path d="{paths(spec.inputs.mark)}"/></g>') if paths(spec.inputs.mark) else ""
     for c1, c2 in [(s, e), (e, s), (b, s)]:
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000" viewBox="0 0 800 1000">'
                f'<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{c1}"/>'
-               f'<stop offset="1" stop-color="{c2}"/></linearGradient></defs><rect width="800" height="1000" fill="url(#g)"/></svg>')
+               f'<stop offset="1" stop-color="{c2}"/></linearGradient></defs><rect width="800" height="1000" fill="url(#g)"/>' + glyph + '</svg>')
         variants.append("data:image/svg+xml;utf8," + urllib.parse.quote(svg))
     return f'''"use client";
 
@@ -450,7 +458,7 @@ def _component(section: Section, jsx: str, *, client: bool = False, prelude: str
     if "<Art" in jsx:
         imports += 'import { Art } from "@/components/Art";\n'
     # The site's forms send through the order API and its fallback channels (developer/order.py)
-    used = [name for name, mark in (("openOrder", "openOrder("), ("sendOrder", "sendOrder("), ("Undelivered", "<Undelivered"))
+    used = [name for name, mark in (("openOrder", "openOrder("), ("Req", "<Req />"), ("sendOrder", "sendOrder("), ("Undelivered", "<Undelivered"))
             if mark in jsx or mark in body]
     if used:
         imports += f'import {{ {", ".join(used)} }} from "@/components/OrderDialog";\n'
@@ -464,6 +472,10 @@ def _component(section: Section, jsx: str, *, client: bool = False, prelude: str
         imports = imports.replace('import { useState } from "react";', 'import { useEffect, useState } from "react";')
     if re.search(r"\bORDER\.", jsx + body) and "@/content/order" not in prelude:
         imports += 'import { ORDER } from "@/content/order";\n'
+    if "<Select" in jsx:
+        imports += 'import { Select } from "@/components/Controls";\n'
+    if "<Icon" in jsx:
+        imports += 'import { Icon } from "@/components/Icon";\n'
     if "<ProductPreview" in jsx:
         imports += 'import { ProductPreview } from "@/components/ProductPreview";\n'
     if (col := _COLLECT.get()) is not None:
@@ -479,6 +491,21 @@ export function {component_name(section.id)}() {{
   );
 }}
 """
+
+
+def _mark(c: PageCopy) -> str:
+    """The brand's drawn mark: the icon of what it sells, or its initial."""
+    inner = f'<Icon name="{c.mark}" size={{22}} />' if paths(c.mark) else f"{{{_js(c.brand[:1].upper(), 'initial')}}}"
+    return f'<span className="brand-mark" aria-hidden="true">{inner}</span>'
+
+
+def _hero_notes(c: PageCopy) -> str:
+    """Up to three true facts under the hero's actions, each with its icon (nothing when the owner gave none)."""
+    if not c.mark or not c.site.get("notes"):
+        return ""
+    rows = c.site["notes"][:3]
+    data = [[t, i] for t, i in zip(rows, distinct(rows))]
+    return (f'\n            <ul className="hero-notes">{{{_js(data, "notes")}.map(([t, icon]) => <li key={{t}}><Icon name={{icon}} size={{18}} />{{t}}</li>)}}</ul>')
 
 
 def _nav(s: Section, c: PageCopy) -> str:
@@ -502,6 +529,8 @@ def _nav(s: Section, c: PageCopy) -> str:
     body = "  const [open, setOpen] = useState(false);\n"
     if c.logo:
         jsx = jsx.replace("{BRAND}</a>", f'<img className="brand-logo" src={{{_js(c.logo, "logo_src")}}} alt={{BRAND}} /></a>', 1)
+    elif c.mark:  # no logo yet: the drawn mark beside the name
+        jsx = jsx.replace("{BRAND}</a>", _mark(c) + "<span>{BRAND}</span></a>", 1)
     if c.shop:
         body += SHOP_STATE
     jsx = jsx.replace("{actions}", SHOP_ACTIONS if c.shop else "")
@@ -515,12 +544,37 @@ def _nav(s: Section, c: PageCopy) -> str:
 # its live count, its lines and a link to check out.
 SHOP_STATE = """  const [search, setSearch] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [asked, setAsked] = useState(false);
+  const fold = (s: string) => s.toLowerCase().replace(/\\u0111/g, "d").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "");
+  const found = query.trim().length > 1 ? ORDER.items.filter(([n]) => fold(n).includes(fold(query.trim()))).slice(0, 6) : [];
+  useEffect(() => {  // "/" opens the search, as on most shops
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault(); setSearch(true);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   const cart = useCart();
   const count = cartCount(cart);
 """
 SHOP_ACTIONS = """        <div className="nav-actions">
-          {search && <input className="input nav-search" type="search" aria-label="Tìm sản phẩm" autoFocus
-            data-swarm-id="nav-search-input" data-swarm-role="input" />}
+          {search && (
+            <form className="nav-search-box" role="search" onSubmit={(e) => { e.preventDefault(); setAsked(true); if (ROUTES.catalog && found.length) location.href = `${ROUTES.catalog}?q=${encodeURIComponent(query)}`; }}>
+              <input className="input nav-search" type="search" aria-label="Tìm sản phẩm hoặc dịch vụ" autoFocus value={query}
+                onChange={(e) => { setQuery(e.target.value); setAsked(false); }} data-swarm-id="nav-search-input" data-swarm-role="input" />
+              {query.trim().length > 1 && (found.length > 0 || asked) && (
+                <div className="cart-pop search-pop" role="status">
+                  {found.length ? found.map(([n, p], i) => (
+                    <button key={n} type="button" className="search-hit" data-swarm-id={`search-hit-${i + 1}`} data-swarm-role="button"
+                      onClick={() => { const to = detail(n); setSearch(false); if (to) location.href = to; else window.dispatchEvent(new CustomEvent("chromaswarm:order", { detail: { item: n } })); }}>
+                      <span>{n}</span><span className="t-num muted">{p}</span></button>
+                  )) : <p className="t-body">Không tìm thấy kết quả.</p>}
+                </div>
+              )}
+            </form>
+          )}
           <button type="button" className="icon-btn" aria-label={search ? "Đóng tìm kiếm" : "Tìm kiếm"} aria-expanded={search}
             data-swarm-id="nav-search" data-swarm-role="button" onClick={() => setSearch(!search)}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
@@ -560,18 +614,39 @@ def _hero_visual(c: PageCopy, art_props: str) -> str:
     return f"<Art label={{{_js(c.brand, 'image_alt')}}} {art_props} />".replace("  />", " />")
 
 
+RATIO_HERO = 'ratio="4 / 3"'
+
+
+def _hero_figure(c: PageCopy) -> str:
+    """The split hero's visual; a photo carries where the business is, when the owner said so."""
+    place = c.site.get("place") if c.mark and not c.product_ui else ""
+    if not place:
+        return _hero_visual(c, RATIO_HERO if c.mark and not c.product_ui else "")
+    return (f'<figure className="hero-figure">{_hero_visual(c, RATIO_HERO)}<figcaption><Icon name="pin" size={{18}} />{{{_js(place, "place")}}}</figcaption></figure>')
+
+
+_TURN = re.compile(r"^(.{6,}?)\s((?:từ|tại|cho|theo|ở|của|from|for|in)\s.{4,})$", re.I)
+
+
+def _headline(c: PageCopy) -> str:
+    """The headline in two tones when it turns on a small word ("Cà phê rang | từ Đà Lạt"): one clear focal point."""
+    m = _TURN.match(c.headline) if c.mark else None
+    return f'{{{_js(m[1])}}} <span className="accent-word">{{{_js(m[2])}}}</span>' if m else f"{{{_js(c.headline)}}}"
+
+
 def _hero_split(s: Section, c: PageCopy) -> str:
-    inner = f'''        <div className="split split-7-5">
+    cols = "hero-even" if c.mark else "split-7-5"
+    inner = f'''        <div className="split {cols}">
           <div className="stack">
-            <h1 className="t-display">{{{_js(c.headline)}}}</h1>
+            <h1 className="t-display">{_headline(c)}</h1>
             <p className="t-lead">{{{_js(c.subhead)}}}</p>
             <div className="row">
               <button type="button" className="btn btn-primary" data-swarm-id="cta-primary" data-swarm-role="button"
                 onClick={{() => openOrder()}}>{{{_js(c.cta)}}}</button>
               <a href="{c.more_href}" className="link-arrow" data-swarm-id="cta-secondary" data-swarm-role="link">{c.cta_secondary} <span aria-hidden>→</span></a>
-            </div>
+            </div>{_hero_notes(c)}
           </div>
-          {_hero_visual(c, "")}
+          {_hero_figure(c)}
         </div>'''
     return _component(s, _root(s, "s-hero", inner), client=True)
 
@@ -612,7 +687,13 @@ def _metrics(s: Section, c: PageCopy) -> str:
             <div key={{k}} className="metric"><dt className="t-h3">{{v}}</dt><dd className="t-body muted">{{k}}</dd></div>
           ))}}
         </dl>'''
-    return _component(s, _root(s, "s-metrics", inner), prelude=f"\nconst FACTS = {_js(c.facts)};\n")
+    prelude = f"\nconst FACTS = {_js(c.facts)};\n"
+    if c.mark:
+        icons = distinct([v if meaning(v, "") else k for v, k in c.facts])
+        inner = inner.replace("FACTS.map(([v, k]) =>", "FACTS.map(([v, k], i) =>").replace(
+            '<dt className="t-h3">{v}</dt>', '<dt className="t-h3"><Icon name={ICONS[i]} size={28} />{v}</dt>')
+        prelude += f"const ICONS = {json.dumps(icons)};\n"
+    return _component(s, _root(s, "s-metrics", inner), prelude=prelude)
 
 
 def _z_rows(s: Section, c: PageCopy) -> str:
@@ -637,33 +718,40 @@ def _z_rows(s: Section, c: PageCopy) -> str:
             </li>
           ))}
         </ol>'''
-    prelude = f"\nconst ROWS = {_js(rows)};\nconst PICS: (string | undefined)[] = {json.dumps((spare or [])[:len(rows)] if spare else [])};\n"
+        if c.mark:  # each step drawn, the section on a tint of the brand's colour
+            inner = ('        <div className="section-head story-head"><p className="eyebrow">STORY_EYEBROW</p></div>\n').replace("STORY_EYEBROW", "Cách làm") + inner.replace(
+                '<span className="z-num" aria-hidden>{String(i + 1).padStart(2, "0")}</span>', '<span className="icon-chip" aria-hidden><Icon name={ICONS[i]} /></span>')
+    if c.mark and not c.product_ui and len(rows) > 1 and spare and all(len(x) <= 180 for _, x in rows):
+        # short points: one wide photo beside all of them, never a half-page photo per short line
+        inner = f'''        <div id="details" className="split split-5-7 story">
+          <Art label={{{_js(c.brand, 'image_alt')}}} src={{PICS[0]}} ratio="4 / 3" tone={{1}} sizes="(min-width: 1024px) 42vw, 100vw" />
+          <div className="stack story-copy">
+            <h2 className="t-h2">{{{_js(f"How {c.brand} works" if c.lang == "en" else f"Cách {c.brand} làm", "story_title")}}}</h2>
+            <ol className="story-points">
+              {{ROWS.map(([title, text], i) => (
+                <li key={{title}}><span className="icon-chip" aria-hidden><Icon name={{ICONS[i]}} /></span><div><h3 className="t-h4">{{title}}</h3><p className="t-body muted">{{text}}</p></div></li>
+              ))}}
+            </ol>
+          </div>
+        </div>'''
+    prelude = f"\nconst ICONS = {json.dumps(distinct([t for t, _ in rows]))};" if "ICONS[i]" in inner else ""
+    prelude += f"\nconst ROWS = {_js(rows)};\nconst PICS: (string | undefined)[] = {json.dumps((spare or [])[:len(rows)] if spare else [])};\n"
     if c.product_ui:  # software: each feature row shows the product, titled by the feature, not a stock photo
         inner = inner.replace('<Art label={title} src={PICS[i]} ratio={i % 2 ? "4 / 3" : "3 / 2"} tone={i + 1} sizes="(min-width: 1024px) 58vw, 100vw" />',
                               "<ProductPreview {...PREVIEW} title={title} />")
         prelude += f"const PREVIEW = {_js(preview_props(c), 'preview')};\n"
-    return _component(s, _root(s, "s-z", inner), prelude=prelude)
+    return _component(s, _root(s, "s-z s-story" if "ICONS[i]" in inner else "s-z", inner), prelude=prelude)
 
 
-def _bento(s: Section, c: PageCopy) -> str:
-    items = [i.model_dump() | {"amount": _amount(i.price) if c.shop else None} for i in (c.cards or c.items)[:4]]
-    inner = '''        <div className="section-head"><p className="eyebrow">Bộ sưu tập</p><h2 className="t-h2">Được khách chọn nhiều nhất</h2></div>
-        <p className="t-body muted added-note" aria-live="polite">{added ? `Đã thêm ${added} vào giỏ` : ""}</p>
-        <div className="bento">
-          {ITEMS.map((it, i) => (
-            <article key={it.name} className={i === 0 || i === 3 ? "product bento-wide" : "product"} data-swarm-id={`collection-card-${i + 1}`} data-swarm-role="card">
-              {/* one image height per row, whatever the column span: cards in a row never go ragged */}
-              <Art label={it.name} src={it.image} ratio="auto" tone={i + 4} sizes={i === 0 || i === 3 ? "(min-width: 768px) 66vw, 100vw" : "(min-width: 768px) 33vw, 100vw"} />
-              <div className="product-meta">
-                <div><h3 className="t-h4">{ROUTES.pdp ? <a href={detail(it.name)} className="product-link">{it.name}</a> : it.name}</h3><p className="t-body muted">{it.note}</p></div>
-                {it.price && <span className="t-body price">{it.price}</span>}
-              </div>
-              <button type="button" className="btn-link" data-swarm-id={`quick-view-trigger-${i + 1}`} data-swarm-role="modal-trigger"
-                onClick={() => setActive(i)}>Xem nhanh<span className="sr-only"> {it.name}</span></button>
-            </article>
-          ))}
-        </div>
-        {active !== null && (
+def list_heading(c: PageCopy) -> tuple[str, str]:
+    """Heading of the list section: what it is, never a popularity nobody measured ("bán chạy", "mua lại nhiều nhất")."""
+    kind = c.order.kind if c.order else ("shop" if c.shop else "lead")
+    return {"shop": ("Sản phẩm", "Chọn món bạn thích"), "booking": ("Dịch vụ", "Chọn dịch vụ hợp với bạn")}.get(
+        kind, ("Chi tiết", "Những gì bạn nhận được"))
+
+
+# The item's photo, words and price, opened from its photo or its "Xem nhanh" button
+QUICK_VIEW = '''        {active !== null && (
           <div className="modal-scrim" role="presentation" onClick={() => setActive(null)}>
             <div className="modal modal-quick" role="dialog" aria-modal="true" aria-label={ITEMS[active].name} onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => { if (e.key === "Escape") setActive(null); }}>
@@ -689,6 +777,39 @@ def _bento(s: Section, c: PageCopy) -> str:
             </div>
           </div>
         )}'''
+
+
+def _photo_open(art: str, i: str) -> str:
+    """The card's photo as a button: pressing the picture shows the product."""
+    return (f'<button type="button" className="photo-open" data-swarm-id={{`quick-view-photo-${{{i} + 1}}`}} data-swarm-role="modal-trigger" onClick={{() => setActive({i})}}>'
+            f'{art}<span className="photo-hint" aria-hidden="true">Xem nhanh</span><span className="sr-only">Xem nhanh</span></button>')
+
+
+def _bento(s: Section, c: PageCopy) -> str:
+    items = [i.model_dump() | {"amount": _amount(i.price) if c.shop else None} for i in (c.cards or c.items)[:4]]
+    inner = '''        <div className="section-head"><p className="eyebrow">LIST_EYEBROW</p><h2 className="t-h2">LIST_TITLE</h2></div>
+        <p className="t-body muted added-note" aria-live="polite">{added ? `Đã thêm ${added} vào giỏ` : ""}</p>
+        <div className="bento">
+          {ITEMS.map((it, i) => (
+            <article key={it.name} className={i === 0 || i === 3 ? "product bento-wide" : "product"} data-swarm-id={`collection-card-${i + 1}`} data-swarm-role="card">
+              {/* one image height per row, whatever the column span: cards in a row never go ragged */}
+              ''' + _photo_open('<Art label={it.name} src={it.image} ratio="auto" tone={i + 4} sizes={i === 0 || i === 3 ? "(min-width: 768px) 66vw, 100vw" : "(min-width: 768px) 33vw, 100vw"} />', 'i') + '''
+              <div className="product-meta">
+                <div><h3 className="t-h4">{ROUTES.pdp ? <a href={detail(it.name)} className="product-link">{it.name}</a> : it.name}</h3><p className="t-body muted">{it.note}</p></div>
+                {it.price && <span className="t-body price">{it.price}</span>}
+              </div>
+              <button type="button" className="btn-link" data-swarm-id={`quick-view-trigger-${i + 1}`} data-swarm-role="modal-trigger"
+                onClick={() => setActive(i)}>Xem nhanh<span className="sr-only"> {it.name}</span></button>ORDER_BUTTON
+            </article>
+          ))}
+        </div>
+''' + QUICK_VIEW
+    button = "" if not (c.mark and c.order and c.order.kind in ("shop", "booking")) else '''
+              <button type="button" className="btn btn-ghost" data-swarm-id={`order-item-${i + 1}`} data-swarm-role="button"
+                onClick={() => { if (it.amount && ORDER.cart) { addToCart({ name: it.name, price: it.amount, image: it.image, note: it.note }); setAdded(it.name); } else openOrder(it.name); }}>{it.amount && ORDER.cart ? "Thêm vào giỏ" : "ORDER_WORD"}<span className="sr-only"> {it.name}</span></button>'''
+    inner = inner.replace("ORDER_BUTTON", button.replace("ORDER_WORD", "Đặt dịch vụ này" if c.order and c.order.kind == "booking" else "Đặt món này"))
+    eyebrow, title = list_heading(c)
+    inner = inner.replace("LIST_EYEBROW", eyebrow).replace("LIST_TITLE", title)
     inner = inner.replace("CTA_LABEL", _js(c.cta))  # quick view → this very item into the cart, or its order form
     return _component(s, _root(s, "s-bento", inner), client=True, prelude=f"\nconst ITEMS = {_js(items)};\n",
                       body="  const [active, setActive] = useState<number | null>(null);\n  const [added, setAdded] = useState(\"\");\n")
@@ -716,7 +837,8 @@ def _accordion(s: Section, c: PageCopy) -> str:
 def _band(s: Section, c: PageCopy) -> str:
     # A closing band that fills the width (user: "one line and a button floating on the left looks bare"):
     # the ask on the left, a line of the page's own facts under it, both actions on the right on desktop.
-    note = " · ".join(f"{v} {k}" for v, k in c.facts[:3])
+    # the owner's own contact line when there is one; else the page's facts
+    note = c.contact or " · ".join(f"{v} {k}" for v, k in c.facts[:3])
     note_jsx = f'\n            <p className="t-body band-note">{{{_js(note)}}}</p>' if note else ""
     inner = f'''        <div className="band">
           <div className="band-copy">
@@ -734,12 +856,12 @@ __BAND_SECONDARY__
 
 def _footer(s: Section, c: PageCopy) -> str:
     cols = ""
-    if c.shop and c.footer_links:  # only links that lead somewhere (content.footer_links)
+    if c.footer_links:  # only links that lead somewhere (content.footer_links)
         cols = f'''
           <nav className="footer-col" aria-label="Hỗ trợ"><p className="t-body">Hỗ trợ</p>
             {{{_js(c.footer_links)}.map(([l, href]) => <a key={{l}} href={{href}} className="footer-link">{{l}}</a>)}}</nav>'''
-    inner = f'''        <div className={{{json.dumps("footer-grid footer-shop" if c.shop else "footer-grid")}}}>
-          <div className="stack"><strong className="t-h4">{{{_js(c.brand)}}}</strong>__CONTACT__</div>{cols}
+    inner = f'''        <div className={{{json.dumps("footer-grid footer-shop" if c.footer_links else "footer-grid")}}}>
+          <div className="stack"><strong className="t-h4">__FMARK__{{{_js(c.brand)}}}</strong>__CONTACT__</div>{cols}
           <form className="stack newsletter" noValidate onSubmit={{async (e) => {{
             e.preventDefault();
             if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) {{ setState("error"); return; }}
@@ -756,6 +878,7 @@ def _footer(s: Section, c: PageCopy) -> str:
             </p>
             <div className="row">
               <input id="newsletter" type="email" className="input" placeholder="ten@email.com" autoComplete="email" value={{email}} onChange={{(e) => setEmail(e.target.value)}}
+                onBlur={{() => setState(email && !/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email) ? "error" : state === "error" ? "idle" : state)}}
                 data-swarm-id="footer-newsletter-input" data-swarm-role="input"
                 aria-invalid={{state === "error"}} aria-describedby="newsletter-msg" />
               <button type="submit" className="btn btn-primary" disabled={{state === "sending"}} data-swarm-id="footer-newsletter-submit" data-swarm-role="button">Đăng ký nhận tin</button>
@@ -768,12 +891,17 @@ def _footer(s: Section, c: PageCopy) -> str:
     if c.site.get("map"):
         lines.append(("Chỉ đường trên Google Maps", c.site["map"]))
     lines += [(net, url) for net, url in c.site.get("socials") or []]
+    inner = inner.replace('<strong className="t-h4">__FMARK__', '<strong className="t-h4">')
     inner = inner.replace("__CONTACT__", (
-        '\n            <ul className="footer-contact">{' + _js(lines) + '.map(([t, h]) => <li key={t}>{h ? <a href={h} className="footer-link" {...(h.startsWith("http") ? { target: "_blank", rel: "noopener" } : {})}>{t}</a> : t}</li>)}</ul>'
+        '\n            <ul className="footer-contact">{' + _js(lines) + '.map(([t, h]) => <li key={t}>__CICON__{h ? <a href={h} className="footer-link" {...(h.startsWith("http") ? { target: "_blank", rel: "noopener" } : {})}>{t}</a> : t}</li>)}</ul>'
     ) if lines else "")
     if c.logo:
         inner = inner.replace(f'<strong className="t-h4">{{{_js(c.brand)}}}</strong>',
                               f'<img className="brand-logo" src={{{_js(c.logo, "logo_src")}}} alt={{{_js(c.brand)}}} />', 1)
+    if c.mark and not c.logo:
+        inner = inner.replace('<strong className="t-h4">', '<strong className="t-h4 brand-line">' + _mark(c), 1)
+    icons = {text: meaning(text if not str(h).startswith("tel:") else "điện thoại") for text, h in lines}
+    inner = inner.replace("__CICON__", f"<Icon name={{({json.dumps(icons, ensure_ascii=False)} as Record<string, string>)[t]}} size={{20}} />" if c.mark else "")
     return _component(s, _root(s, "s-footer", inner, tag="footer"), client=True,
                       body='  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "sending" | "ok" | "error" | "failed">("idle");\n')
 
@@ -875,16 +1003,15 @@ def _grid4(s: Section, c: PageCopy) -> str:
         <div className="tabs" role="tablist" aria-label="Lọc theo danh mục">
           {["Tất cả", ...CATS].map((cat, i) => (
             <button key={cat} type="button" role="tab" aria-selected={active === cat} className={`tab${active === cat ? " is-active" : ""}`}
-              data-swarm-id={`category-tab-${i + 1}`} data-swarm-role="tab" onClick={() => setActive(cat)}>{cat}</button>
+              data-swarm-id={`category-tab-${i + 1}`} data-swarm-role="tab" onClick={() => choose(cat)}>{cat}</button>
           ))}
         </div>'''
-    inner = '''        <div className="row between align-end"><div className="section-head"><p className="eyebrow">Bán chạy</p><h2 className="t-h2">Khách mua lại nhiều nhất tháng này</h2></div><p className="t-body muted added-note" aria-live="polite">{added ? `Đã thêm ${added} vào giỏ` : ""}</p></div>''' + tabs + '''
+    inner = '''        <div className="row between align-end"><div className="section-head"><p className="eyebrow">LIST_EYEBROW</p><h2 className="t-h2">LIST_TITLE</h2></div><p className="t-body muted added-note" aria-live="polite">{added ? `Đã thêm ${added} vào giỏ` : ""}</p></div>''' + tabs + '''
         <div className="grid-4">
           {ITEMS.filter((it) => active === "Tất cả" || it.category === active).map((it, i) => (
-            <article key={it.name} className="product" data-swarm-id={`product-card-${i + 1}`} data-swarm-role="card">
+            <article key={it.name} className="CARD_CLASS" data-swarm-id={`product-card-${i + 1}`} data-swarm-role="card">
               <div className="product-media">
-                <Art label={it.name} src={it.image} ratio="4 / 5" tone={i + 2} sizes="(min-width: 1024px) 25vw, (min-width: 768px) 50vw, 100vw" />
-                {it.tag && <span className="product-tag">{it.tag}</span>}
+                ''' + _photo_open('<Art label={it.name} src={it.image} ratio="4 / 5" tone={i + 2} sizes="(min-width: 1024px) 25vw, (min-width: 768px) 50vw, 100vw" />{it.tag && <span className="product-tag">{it.tag}</span>}', 'ITEMS.indexOf(it)').replace('setActive', 'setView') + '''
               </div>
               <div className="product-meta"><h3 className="t-h4">{ROUTES.pdp ? <a href={detail(it.name)} className="product-link">{it.name}</a> : it.name}</h3><span className="t-body price">{it.price}</span></div>
               {it.note && <p className="t-caption muted">{it.note}</p>}
@@ -897,10 +1024,27 @@ def _grid4(s: Section, c: PageCopy) -> str:
                 }}>{it.amount && ORDER.cart ? "Thêm vào giỏ" : ORDER.title}</button>
             </article>
           ))}
-        </div>'''
+        </div>''' + QUICK_VIEW.replace("setActive", "setView").replace("active", "view").replace("CTA_LABEL", _js(c.cta))
+    eyebrow, title = list_heading(c)
+    inner = inner.replace("LIST_EYEBROW", eyebrow).replace("LIST_TITLE", title)
+    if c.mark and c.order and c.order.kind in ("shop", "booking"):  # a card's button is short: one line at every width
+        inner = inner.replace(': ORDER.title}</button>', ': "Đặt mua"}<span className="sr-only"> {it.name}</span></button>' if c.order.kind == "shop" else ': "Đặt lịch"}<span className="sr-only"> {it.name}</span></button>')
+    inner = inner.replace("CARD_CLASS", "product product-boxed" if c.mark else "product")
+    if c.mark:  # name, note, price, button: the order a shopper reads a card in
+        name = inner[inner.index('<h3 className="t-h4">{ROUTES.pdp'):inner.index('<span className="t-body price">')]
+        inner = inner.replace('<div className="product-meta">' + name + '<span className="t-body price">{it.price}</span></div>\n              {it.note && <p className="t-caption muted">{it.note}</p>}',
+                              '<div className="product-body">' + name + '{it.note && <p className="t-body muted">{it.note}</p>}<p className="t-h4 price">{it.price}</p></div>')
+        inner = inner.replace('ratio="4 / 5" tone={i + 2}', 'ratio="1 / 1" tone={i + 2}')
     return _component(s, _root(s, "s-grid", inner), client=True,
                       prelude=f"\nconst ITEMS = {_js(items)};\nconst CATS = {_js(cats)};\n",
-                      body='  const [added, setAdded] = useState("");\n  const [active, setActive] = useState("Tất cả");\n')
+                      body='  const [view, setView] = useState<number | null>(null);\n  const [added, setAdded] = useState("");\n  const [active, setActive] = useState("Tất cả");\n'
+                      + ("" if not cats else
+                         # the chosen group stays in the address: leaving the page and coming back keeps it
+                         '  useEffect(() => {\n    const loc = new URLSearchParams(window.location.search).get("loc");\n'
+                         '    if (loc && CATS.includes(loc)) setActive(loc);\n  }, []);\n'
+                         '  const choose = (cat: string) => {\n    setActive(cat);\n    const u = new URL(window.location.href);\n'
+                         '    if (cat === "Tất cả") u.searchParams.delete("loc"); else u.searchParams.set("loc", cat);\n'
+                         '    window.history.replaceState(null, "", u);\n  };\n'))
 
 
 def _announcement(s: Section, c: PageCopy) -> str:
@@ -998,18 +1142,15 @@ def _auth(s: Section, c: PageCopy) -> str:
 def _title_count(s: Section, c: PageCopy) -> str:
     inner = f'''        <div className="row between">
           <h1 className="t-h1">Tất cả sản phẩm <span className="t-body muted">{len(c.items)} sản phẩm</span></h1>
-          <label className="row t-body">Sắp xếp
-            <select className="input" value={{sort}} data-swarm-id="sort-select" data-swarm-role="input" onChange={{(e) => {{
-              setSort(e.target.value);
-              const u = new URL(window.location.href); u.searchParams.set("xep", e.target.value);
-              window.history.replaceState(null, "", u);  // the grid (its own section) reads it
-              window.dispatchEvent(new Event("catalog:change"));
-            }}}}>
-              <option value="new">Mới nhất</option><option value="asc">Giá tăng dần</option><option value="desc">Giá giảm dần</option>
-            </select>
-          </label>
+          <div className="row t-body sort"><Select id="sort-select" label="Sắp xếp" value={{sort}} options={{SORTS}} onChange={{(v) => {{
+            setSort(v);
+            const u = new URL(window.location.href); u.searchParams.set("xep", v);
+            window.history.replaceState(null, "", u);  // the grid (its own section) reads it
+            window.dispatchEvent(new Event("catalog:change"));
+          }}}} /></div>
         </div>'''
-    return _component(s, _root(s, "s-title", inner), client=True, body='  const [sort, setSort] = useState("new");\n'
+    return _component(s, _root(s, "s-title", inner), client=True,
+                      prelude='\nconst SORTS = [{ value: "new", label: "Mới nhất" }, { value: "asc", label: "Giá tăng dần" }, { value: "desc", label: "Giá giảm dần" }];\n', body='  const [sort, setSort] = useState("new");\n'
                       '  useEffect(() => {\n    const x = new URLSearchParams(window.location.search).get("xep");\n'
                       '    if (x === "asc" || x === "desc") setSort(x);\n  }, []);\n')
 
@@ -1034,7 +1175,7 @@ def _sidebar_grid(s: Section, c: PageCopy) -> str:
                 <button type="button" className="btn-link" data-swarm-id="filter-reset" data-swarm-role="button"
                   onClick={() => setFilter("Tất cả")}>Xem tất cả sản phẩm</button></p>
             )}
-            {ITEMS.filter((it) => filter === "Tất cả" || it.cat === filter)
+            {ITEMS.filter((it) => (filter === "Tất cả" || it.cat === filter) && (!query || it.name.toLowerCase().includes(query.toLowerCase())))
               .sort((a, b) => sort === "asc" ? (a.amount ?? Infinity) - (b.amount ?? Infinity)
                 : sort === "desc" ? (b.amount ?? -1) - (a.amount ?? -1) : 0)
               .slice(0, shown).map((it, i) => (
@@ -1047,12 +1188,12 @@ def _sidebar_grid(s: Section, c: PageCopy) -> str:
     return _component(s, _root(s, "s-catalog", inner), client=True,
                       prelude=f"\nconst ITEMS = {_js(items)};\nconst CATS = {_js(used)};\nconst PAGE = 8;\n",
                       body='  const [filter, setFilter] = useState("Tất cả");\n  const [drawer, setDrawer] = useState(false);\n'
-                           '  const [sort, setSort] = useState("new");\n  const [shown, setShown] = useState(PAGE);\n'
+                           '  const [sort, setSort] = useState("new");\n  const [query, setQuery] = useState("");\n  const [shown, setShown] = useState(PAGE);\n'
                            # a category card elsewhere links here as ?dm=<category>; the sort control and
                            # "load more" are other sections: they talk through ?xep= and window events
                            '  useEffect(() => {\n    const read = () => setSort(new URLSearchParams(window.location.search).get("xep") || "new");\n'
                            '    const dm = new URLSearchParams(window.location.search).get("dm");\n'
-                           '    if (dm && CATS.includes(dm)) setFilter(dm);\n    read();\n'
+                           '    if (dm && CATS.includes(dm)) setFilter(dm);\n    setQuery(new URLSearchParams(window.location.search).get("q") || "");\n    read();\n'
                            '    const more = (e: Event) => setShown((e as CustomEvent<number>).detail);\n'
                            '    window.addEventListener("catalog:change", read);\n    window.addEventListener("catalog:more", more);\n'
                            '    return () => { window.removeEventListener("catalog:change", read); window.removeEventListener("catalog:more", more); };\n'
@@ -1427,8 +1568,13 @@ a.card:hover, article.card:hover { border-color: var(--text-secondary); transfor
 
 /* Product cards (MODERN_UI_REFERENCES pattern 3): no box, no border; the photo carries the card. */
 .product { display: flex; flex-direction: column; gap: 12px; color: inherit; text-decoration: none; }
-.product > .art { transition: filter var(--duration) var(--ease); }
-.product:hover > .art { filter: brightness(0.94); }
+.product > .art, .photo-open .art { transition: filter var(--duration) var(--ease); }
+.product:hover > .art, .photo-open:hover .art { filter: brightness(0.94); }
+.photo-open { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: var(--radius-md); background: none; cursor: pointer; }
+.photo-open .art { display: block; }
+.photo-hint { position: absolute; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--bg-elevated);
+  color: var(--text-primary); font-size: var(--text-caption); font-weight: 600; opacity: 0; transition: opacity var(--duration) var(--ease); }
+.photo-open:hover .photo-hint, .photo-open:focus-visible .photo-hint { opacity: 1; }
 .product-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
 .grid-4 .product-meta { flex-direction: column; align-items: flex-start; gap: 4px; }  /* price under the name: */
 .grid-4 .product-meta h3 { min-height: calc(2 * 1.25em); display: -webkit-box; -webkit-line-clamp: 2;   /* every card */
@@ -1436,6 +1582,21 @@ a.card:hover, article.card:hover { border-color: var(--text-secondary); transfor
 .grid-4 .product > .btn { margin-top: auto; }  /* buttons share one baseline whatever the note length */
 article.product { transition: transform var(--duration) var(--ease); }
 article.product:hover { transform: translateY(-2px); }  /* one- and two-line names keep prices on one baseline */
+.product-boxed { gap: 0; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-elevated); }
+.product-boxed:hover { border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
+.product-boxed .photo-open, .product-boxed .art { border-radius: 0; }
+.product-body { display: flex; flex: 1; flex-direction: column; gap: 8px; padding: 16px; }
+.product-body .price { margin-top: auto; color: var(--action-ink); }
+.product-boxed.product > .btn { margin: 0 16px 16px; }
+@media (max-width: 767px) { .grid-4:has(.product-boxed) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .product-body { padding: 12px; } .product-boxed.product > .btn { margin: 0 12px 12px; padding-inline: 8px; white-space: normal; } }
+.accent-word { color: var(--action-ink); }
+@media (min-width: 1024px) { .hero-even { grid-template-columns: 1fr 1fr; } }
+.story-copy { gap: 32px; }
+.story-points { display: flex; flex-direction: column; gap: 24px; list-style: none; margin: 0; padding: 0; }
+.story-points li { display: flex; gap: 16px; align-items: flex-start; }
+.story-points li > div { display: flex; flex-direction: column; gap: 4px; }
+.story-points .icon-chip { flex: none; }
 .price { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .section-head { display: flex; flex-direction: column; gap: 8px; }
 .eyebrow { font-size: var(--text-caption); font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
@@ -1549,6 +1710,13 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 .nav-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .nav-actions .icon-btn { position: relative; color: inherit; }
 .nav-search { width: min(240px, 40vw); min-height: 48px; padding: 8px 12px; }
+.nav-search-box { position: relative; }
+.search-pop { left: 0; right: auto; display: flex; flex-direction: column; gap: 4px; }
+.search-hit { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 48px; padding: 8px 12px; border: 0; border-radius: var(--radius-sm);
+  background: none; text-align: left; cursor: pointer; transition: background-color var(--duration) var(--ease); }
+.search-hit:hover, .search-hit:focus-visible { background: var(--bg-surface); }
+@media (max-width: 767px) { .nav-search-box { position: absolute; left: var(--gutter); right: var(--gutter); top: 72px; z-index: 20; } .nav-search-box .nav-search { position: static; width: 100%; }
+  .search-pop { width: 100%; } }
 .cart-wrap { position: relative; }
 .cart-count { position: absolute; top: 6px; right: 4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9999px;
   display: grid; place-items: center; background: var(--action); color: var(--action-fg); font-size: 11px; font-weight: 600; }
@@ -1617,6 +1785,7 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 .grid-4, .grid-3 { display: grid; gap: 24px; margin-top: 32px; }
 @media (min-width: 768px) { .grid-4 { grid-template-columns: repeat(2, 1fr); } .grid-3 { grid-template-columns: repeat(2, 1fr); } }
 @media (min-width: 1024px) { .grid-4 { grid-template-columns: repeat(4, 1fr); } .grid-3 { grid-template-columns: repeat(3, 1fr); } }
+@media (min-width: 1024px) { .grid-4:has(> :nth-child(3):last-child) { grid-template-columns: repeat(3, 1fr); } }  /* three: no empty fourth column */
 .sidebar-grid { display: grid; gap: var(--grid-gap); }
 .filters { display: none; flex-direction: column; gap: 8px; }
 .filters.is-open { display: flex; }
@@ -1670,4 +1839,4 @@ from chromaswarm.developer.app_pages import APP_CSS, PREVIEW_CSS, PRODUCT_PREVIE
 from chromaswarm.developer.app_pages import RENDERERS as _APP_RENDERERS  # noqa: E402
 
 BY_STRUCTURE.update(_APP_RENDERERS)
-BASE_CSS += APP_CSS + SCENE_CSS + PREVIEW_CSS + ORDER_CSS + CART_CSS + SITE_CSS
+BASE_CSS += APP_CSS + SCENE_CSS + PREVIEW_CSS + ORDER_CSS + CONTROLS_CSS + CART_CSS + SITE_CSS + ICON_CSS

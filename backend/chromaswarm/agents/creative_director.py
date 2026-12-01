@@ -93,7 +93,7 @@ def validate(raw: dict, p: PipelineState) -> Direction:
         s = by_id[decision.id]
         if decision.structure not in variants(p, s):
             raise ValueError("unsupported structure or conflict with a user choice")
-        if s.id in {"announcement", "site-header", "hero", "site-footer"} and decision.surface != "keep":
+        if (s.id in {"announcement", "site-header", "hero", "site-footer"} or s.structure == "full-bleed-band") and decision.surface != "keep":
             raise ValueError(f"{s.id}.surface={decision.surface!r}: surface must be 'keep' for this section")
     if any(a.structure == b.structure for a, b in zip(d.sections, d.sections[1:])):
         raise ValueError("consecutive sections need distinct structures")
@@ -150,7 +150,7 @@ class CreativeDirector:
                        "preserve_order": locked_order(p),
                        "catalogue": [{"id": s.id, "content": s.content, "structure": s.structure,
                                       "variants": variants(p, s), "effect": s.effect,
-                                      "surface_options": (["keep"] if s.id in {"announcement", "site-header", "hero", "site-footer"}
+                                      "surface_options": (["keep"] if s.id in {"announcement", "site-header", "hero", "closing-cta", "site-footer"}
                                                           else ["keep", "base", "alt"]),
                                       "locked": s.id in {"announcement", "site-header", "hero", "closing-cta", "site-footer"}}
                                      for s in base]}

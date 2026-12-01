@@ -12,6 +12,7 @@ import re
 from pydantic import BaseModel
 
 from chromaswarm.agents.consultant import base_font_for, extract_cta, split_color
+from chromaswarm.developer.icons import mark_for
 from chromaswarm.agents.layout_library import intent_line, restyle, rules_for
 from chromaswarm.developer.i18n import page_lang
 from chromaswarm.developer.motion_js import SCENE_HEROES, wants_3d
@@ -232,7 +233,7 @@ def page_sections(state: PipelineState) -> list[Section]:
         s = by_id[choice["id"]].model_copy(deep=True)
         s.structure = choice["structure"]
         s.content += f" — Vai trò: {choice['purpose']}"
-        if choice.get("surface") in ("base", "alt"):
+        if choice.get("surface") in ("base", "alt") and s.structure not in FULL_WIDTH:  # a band has its own ground
             s.surface = "alt" if choice["surface"] == "alt" else None
         if choice.get("motion") == "none":
             s.effect = None
@@ -257,6 +258,8 @@ def base_page_sections(state: PipelineState) -> list[Section]:
         sections = sections_from_brief(brief, Layout(state.pillars.layout), theme, surface)
     else:
         sections = sections_for(state.selected_page or "", Layout(state.pillars.layout), theme, surface)
+    if state.selected_page in ("landing", "home") and not (listed and first_page):
+        sections = grounded(sections, state)
     if state.selected_page in ("landing", "home"):  # the named layout style, if the user chose one
         sections = restyle(sections, state.pillars.layout_style, keep_order=listed and first_page, swaps=BRIEF_SECTIONS)
     # A Three.js scene behind an open hero: asked for in the prompt, or the precision-tech theme.
@@ -264,6 +267,39 @@ def base_page_sections(state: PipelineState) -> list[Section]:
     if hero and "3D scene" not in (hero.effect or "") and (wants_3d(state.raw_prompt or "") or theme is Theme.PRECISION_TECH):
         hero.effect = f"{hero.effect or 'subtle entrance reveal'} + 3D scene (Three.js) behind the headline"
     return with_uploaded_videos(sections, state)
+
+
+def grounded(sections: list[Section], state: PipelineState) -> list[Section]:
+    """Once the owner filled the B4 form, a section only samples could fill is left out (a story nobody told, facts
+    nobody gave), and what they did give has its place: their questions and policies on a page without an FAQ."""
+    from chromaswarm.developer.real_content import RealContent, true_facts  # local: keeps planner import-light
+    real = RealContent.model_validate(state.real_content or {})
+    if not real.given():
+        return sections
+    drop = set()
+    if len(true_facts(real)) < 2:
+        drop.add("proof-strip")
+    if not real.different:
+        drop |= {"feature-story", "brand-story"}
+    if not real.items:
+        drop |= {"collection", "bestsellers"}
+    if not (state.brief or {}).get("categories"):
+        drop.add("categories")
+    if not (real.faqs or real.policy):
+        drop.add("faq")
+    out = [s for s in sections if s.id not in drop]
+    at = next((n for n, s in enumerate(out) if s.id in ("closing-cta", "site-footer")), len(out))
+    if (real.faqs or real.policy) and not any(s.structure == "accordion" for s in out):
+        out.insert(at, _FAQ.model_copy(deep=True))
+        at += 1
+    if not any(s.id == "closing-cta" for s in out):
+        out.insert(at, _CLOSING.model_copy(deep=True))
+    if any(a.structure == b.structure for a, b in zip(out, out[1:])):
+        return sections
+    body = [s for s in out[1:] if s.structure not in FULL_WIDTH and s.id != "hero"]
+    for n, s in enumerate(body):
+        s.surface = "alt" if n % 2 == 0 and len(body) > 1 else None
+    return out
 
 
 def with_uploaded_videos(sections: list[Section], state: PipelineState) -> list[Section]:
@@ -370,6 +406,8 @@ def sections_for(slug: str, layout: Layout, theme: Theme | None = None,
     if layout is Layout.CATALOG and slug == "landing":
         # Catalog-first landing: surface products earlier.
         sections.insert(2, sections.pop(4))
+        grid = BRIEF_SECTIONS["products"].model_copy(deep=True)  # many products at once: four small cards, not a mosaic
+        sections[2] = grid.model_copy(update={"id": "collection", "name": sections[2].name})
     if slug == "landing":
         hero = next(s for s in sections if s.id == "hero")
         hero.structure = hero_structure(layout, theme, surface)
@@ -403,7 +441,7 @@ def design_inputs(state: PipelineState, project_name: str, dna: StyleDNA | None 
         clone_level=("full" if clone.owned else "structure") if clone else None,
         content_width=clone.content_width if clone else None,
         font_sources=clone.fonts if clone else [],
-        lang=page_lang(state), layout_style=p.layout_style or None,
+        lang=page_lang(state), layout_style=p.layout_style or None, mark="" if clone else mark_for(f"{state.raw_prompt or ''} {(state.real_content or {}).get('offer') or ''}"),
         extra_rules=rules_for(p.layout_style) + [f"User feedback (B7): {f}" for f in state.plan_feedback],
     )
 

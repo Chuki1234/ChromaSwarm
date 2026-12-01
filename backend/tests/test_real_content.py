@@ -52,13 +52,15 @@ def test_real_content_replaces_the_samples_and_empty_fields_keep_them():
     assert copy.subhead.startswith("Đồ nội thất gỗ sồi")
     assert copy.items[0].name == "Bàn gỗ sồi Mộc 120" and copy.items[0].price == "6.900.000₫"
     assert [c.name for c in copy.cards][:3] == [i.name for i in copy.items][:3]  # a shop's bento shows its products
-    assert copy.facts == [("1.200", "đơn đã giao năm 2025"), ("4,8/5", "320 đánh giá trên Shopee")]
+    assert copy.facts[:2] == [("1.200", "đơn đã giao năm 2025"), ("4,8/5", "320 đánh giá trên Shopee")]
+    assert all(f not in sample.facts for f in copy.facts)  # never a sample number beside the owner's own
     assert copy.quotes == [("Bàn chắc, giao đúng hẹn", "Chị Hạnh, Thủ Đức")]
-    assert copy.faqs[0][0] == "Có giao tỉnh không?" and len(copy.faqs) >= 4
+    assert copy.faqs[0][0] == "Có giao tỉnh không?" and all(f not in sample.faqs for f in copy.faqs)
     assert copy.story[0] == ("Gỗ sồi nguyên khối", "không dùng ván ép, kể cả mặt sau ngăn kéo")
     assert "12 Lê Lợi" in copy.contact and "12 Lê Lợi" not in copy.footer_line  # own lines, not run into the ©
     only_items = build_copy(state(real_content=parse({"items": FORM["items"]}).model_dump()))
-    assert only_items.facts == sample.facts and only_items.headline == sample.headline
+    assert not set(only_items.facts) & set(sample.facts)
+    assert only_items.subhead.startswith("Bàn gỗ sồi Mộc 120")  # their list, not a sample promise
 
 
 def test_copywriter_keeps_the_users_list_and_may_use_their_numbers():

@@ -117,6 +117,44 @@ class RealContent(BaseModel):
         return [label for k, label in names.items() if not getattr(self, k)]
 
 
+# Promises and praise that are only true when the owner says so. Once the form is filled, text that contains one
+# of these and not the owner's own words for it is not shown (copywriter.validate, content.apply_real).
+UNBACKED = re.compile(
+    r"không (?:dùng |có |chứa )?chất bảo quản|phòng riêng|riêng tư|hoàn tiền|bảo hành|miễn phí|đổi trả|chứng nhận|cam kết|chuyên gia|bác sĩ|"
+    r"giải thưởng|nhập khẩu|hữu cơ|organic|độc quyền|chuẩn nhất|ngon nhất|tươi nhất|nóng hổi|còn nóng|tươi mới|duy nhất|hàng đầu|số 1|số một|bán chạy|yêu thích nhất|chọn nhiều nhất|mua lại|"
+    r"nhiều người|hàng (?:trăm|nghìn|ngàn)|tự nhiên|thủ công|kỹ thuật viên|xác nhận (?:ngay|nhanh|trong)|trả lời (?:ngay|trong)|"
+    r"giao (?:ngay|nhanh|trong|toàn quốc|tận)|báo giá|hàng thật|dị ứng|kết hợp ai|trí tuệ nhân tạo|iso \d+|24/7", re.I)
+
+
+def unbacked(text: str, mine: str) -> list[str]:
+    """Promises in `text`, and numbers, that the owner's own words (`mine`) do not contain."""
+    own = (mine or "").lower()
+    return ([m.group(0) for m in UNBACKED.finditer(text or "") if m.group(0).lower() not in own]
+            + [n for n in re.findall(r"\d+(?:[.,]\d+)*", text or "") if n not in re.findall(r"\d+(?:[.,]\d+)*", own)])
+
+
+def true_facts(real: "RealContent") -> list[tuple[str, str]]:
+    """The facts strip from the owner's own answers: their numbers first, then what their other answers state."""
+    from chromaswarm.developer.site import _address_and_hours  # local: site reads nothing from here
+    out = list(real.numbers)
+    address, hours = _address_and_hours(real.contact)
+    out += [(title, text) for title, text in real.policy if len(title) <= 24 and len(text) <= 80]
+    if hours:
+        out.append((hours, "giờ mở cửa"))
+    if address and "," in address:
+        out.append((", ".join(p.strip() for p in address.split(",")[-2:]), address.split(",")[0].strip()))
+    return out[:4]
+
+
+def plain_subhead(real: "RealContent") -> str:
+    """One line made only of what the owner listed: the first names, or the address and hours."""
+    names = [i.name for i in real.items][:3]
+    if len(names) >= 2:
+        names = [names[0], *[n[:1].lower() + n[1:] for n in names[1:]]]
+        return f"{', '.join(names[:-1])} và {names[-1]}."
+    return ""
+
+
 LIMITS = {"offer": 220, "part": 120, "contact": 160}
 MAX = {"different": 6, "items": 8, "numbers": 4, "reviews": 3, "faqs": 8, "policy": 6}
 SOCIAL = re.compile(r"^(?:https?://)?(?:www\.|m\.)?((?:facebook|fb|instagram|tiktok|youtube|zalo|shopee|threads)\.(?:com|me|vn)/[\w.@/-]{1,80})$", re.I)

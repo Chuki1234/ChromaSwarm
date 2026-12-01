@@ -91,7 +91,7 @@ def test_page_forms_send_for_real(structure, source, button):
     copy = build_copy(state("tiệm bánh Mây", Domain.ECOMMERCE))
     code = render_section(Section(id=structure, name=structure, structure=structure, content=""), copy).content
     assert f'sendOrder({{ source: "{source}"' in code and f'<Undelivered summary={{summary}} id="{source}"' in code
-    assert 'import { sendOrder, Undelivered } from "@/components/OrderDialog"' in code
+    assert 'import { Req, sendOrder, Undelivered } from "@/components/OrderDialog"' in code
     assert "setDone(true)" not in code and f'data-swarm-id="{button}"' in code
     from chromaswarm.developer.order import ORDER_ROUTE_TS
     assert f'"{source}"' in ORDER_ROUTE_TS

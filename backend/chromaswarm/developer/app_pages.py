@@ -143,13 +143,13 @@ def cart_checkout(s, c) -> str:
               <div><dt className="t-body muted">Phí giao hàng</dt><dd className="t-body">Báo khi xác nhận</dd></div>
               <div className="summary-total"><dt className="t-h4">Tiền hàng</dt><dd className="t-h4 t-num">{money(subtotal)}</dd></div>
             </dl>
-            <label htmlFor="co-name" className="t-body">Họ và tên</label>
+            <label htmlFor="co-name" className="t-body"><span>Họ và tên</span><Req /></label>
             <input id="co-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)}
               aria-invalid={tried && !name.trim()} data-swarm-id="checkout-name" data-swarm-role="input" />
-            <label htmlFor="co-phone" className="t-body">Số điện thoại</label>
+            <label htmlFor="co-phone" className="t-body"><span>Số điện thoại</span><Req /></label>
             <input id="co-phone" type="tel" inputMode="tel" className="input" autoComplete="tel" value={phone}
-              onChange={(e) => setPhone(e.target.value)} aria-invalid={tried && !phoneOk} data-swarm-id="checkout-phone" data-swarm-role="input" />
-            <label htmlFor="co-address" className="t-body">Địa chỉ nhận hàng</label>
+              onChange={(e) => setPhone(e.target.value)} aria-invalid={tried && !phoneOk} onBlur={() => setError(phone.trim() && !phoneOk ? ORDER_L.err_phone : "")} data-swarm-id="checkout-phone" data-swarm-role="input" />
+            <label htmlFor="co-address" className="t-body"><span>Địa chỉ nhận hàng</span><Req /></label>
             <input id="co-address" className="input" autoComplete="street-address" value={address}
               onChange={(e) => setAddress(e.target.value)} aria-invalid={tried && !address.trim()} data-swarm-id="checkout-address" data-swarm-role="input" />
             <div className="stack choice-group" role="radiogroup" aria-label="Cách thanh toán">
@@ -167,7 +167,7 @@ def cart_checkout(s, c) -> str:
                 {PAY[pay] === "Chuyển khoản ngân hàng" && (SITE.bank.account ? (
                   <div className="pay-qr">
                     {SITE.bank.code && <img alt={`Mã VietQR chuyển ${money(paid)} cho ${SITE.bank.holder}`} width={220} height={250}
-                      src={`https://img.vietqr.io/image/${SITE.bank.code}-${SITE.bank.account}-compact2.png?amount=${paid}&addInfo=${encodeURIComponent(code)}&accountName=${encodeURIComponent(SITE.bank.holder)}`} />}
+                      src={`https://img.vietqr.io/image/${SITE.bank.code}-${SITE.bank.account}-compact2.png?amount=${paid}&addInfo=${encodeURIComponent(code)}&accountName=${encodeURIComponent(SITE.bank.holder ?? "")}`} />}
                     <p className="t-body">{SITE.bank.bank} · {SITE.bank.account} · {SITE.bank.holder}</p>
                     <p className="t-caption muted">Nội dung chuyển khoản: <strong>{code}</strong></p>
                     <p className="t-caption muted">Phí giao (nếu có) cửa hàng báo khi xác nhận.</p>
@@ -586,12 +586,12 @@ def booking_flow(s, c) -> str:
           <form className="card checkout" noValidate onSubmit={(e) => { e.preventDefault(); confirm(); }}>
             <h3 className="t-h3">{SERVICES[service].name}</h3>
             <p className="t-body muted t-num">{`${SERVICES[service].minutes} phút`}{day !== null ? ` · ${days[day].day}/${days[day].month}` : ""}{time ? ` · ${time}` : ""}</p>
-            <label htmlFor="bk-name" className="t-body">Họ và tên</label>
+            <label htmlFor="bk-name" className="t-body"><span>Họ và tên</span><Req /></label>
             <input id="bk-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)}
               aria-invalid={tried && !name.trim()} data-swarm-id="booking-name" data-swarm-role="input" />
-            <label htmlFor="bk-phone" className="t-body">Số điện thoại</label>
+            <label htmlFor="bk-phone" className="t-body"><span>Số điện thoại</span><Req /></label>
             <input id="bk-phone" type="tel" inputMode="tel" className="input" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
-              aria-invalid={tried && !phoneOk} data-swarm-id="booking-phone" data-swarm-role="input" />
+              aria-invalid={tried && !phoneOk} onBlur={() => setError(phone.trim() && !phoneOk ? ORDER_L.err_phone : "")} data-swarm-id="booking-phone" data-swarm-role="input" />
             <p className="t-caption form-error" role="alert">{error}</p>
             {sent === "done" ? (
               <div className="stack" role="status">
@@ -730,13 +730,13 @@ def contact_form(s, c) -> str:
           </div>
           <form className="card checkout" noValidate onSubmit={(e) => { e.preventDefault(); send(); }}>
             <h2 className="t-h3">Gửi lời nhắn</h2>
-            <label htmlFor="ct-name" className="t-body">Họ và tên</label>
+            <label htmlFor="ct-name" className="t-body"><span>Họ và tên</span><Req /></label>
             <input id="ct-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)}
               aria-invalid={tried && !name.trim()} data-swarm-id="contact-name" data-swarm-role="input" />
-            <label htmlFor="ct-email" className="t-body">Email hoặc số điện thoại</label>
+            <label htmlFor="ct-email" className="t-body"><span>Email hoặc số điện thoại</span><Req /></label>
             <input id="ct-email" className="input" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={tried && !emailOk} data-swarm-id="contact-email" data-swarm-role="input" />
-            <label htmlFor="ct-message" className="t-body">Nội dung</label>
+              aria-invalid={tried && !emailOk} onBlur={() => setError(email.trim() && !emailOk ? ORDER_L.err_contact : "")} data-swarm-id="contact-email" data-swarm-role="input" />
+            <label htmlFor="ct-message" className="t-body"><span>Nội dung</span><Req /></label>
             <textarea id="ct-message" className="input" rows={5} value={message} onChange={(e) => setMessage(e.target.value)}
               aria-invalid={tried && message.trim().length < 10} data-swarm-id="contact-message" data-swarm-role="input" />
             <p className="t-caption form-error" role="alert">{error}</p>

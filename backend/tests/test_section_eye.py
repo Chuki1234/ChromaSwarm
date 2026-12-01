@@ -84,8 +84,8 @@ def test_each_section_is_looked_at_before_the_next_and_fixed_by_sight(tmp_path):
     kept = [r for r in p.style_rounds if r["kind"] == "section"]
     assert [(r["section"], r["kept"], r["variant"]) for r in kept] == [
         ("hero", True, None),  # no variant for this hero: fixed by sight
-        ("faq", False, "tiêu đề trên, câu hỏi dưới"), ("faq", False, "cột tiêu đề hẹp hơn"),  # variants tried first
-        ("faq", False, None)]
+        ("faq", False, "cột tiêu đề hẹp hơn"),  # its variant tried first
+        ("faq", False, None), ("faq", False, None)]
     assert "faq" not in build.layers[-1] and "hero" in build.layers[-1]
 
 
@@ -110,9 +110,9 @@ def test_a_variant_is_tried_first_and_kept_when_the_eye_prefers_it(tmp_path):
     fixer = Fixer()
     p = run(build, fixer, "s-eye3", tmp_path)
     faq = p.section_reviews["faq"]
-    assert faq["ok"] and faq["variant"] == "tiêu đề trên, câu hỏi dưới"
+    assert faq["ok"] and faq["variant"] == "cột tiêu đề hẹp hơn"
     assert all(c[0] != "faq" for c in fixer.calls)  # no model CSS needed
-    assert '[data-swarm-section="faq"] .faq' in build.layers[-1]
+    assert '[data-swarm-section="faq"] .split' in build.layers[-1]
 
 
 def test_the_users_dislikes_reach_every_reviewer():

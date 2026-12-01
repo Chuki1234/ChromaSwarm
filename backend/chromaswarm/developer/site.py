@@ -33,7 +33,7 @@ VIETQR_BANKS = {
     "lpbank": "LPB", "lienvietpostbank": "LPB", "cake": "CAKE", "timo": "TIMO", "vietbank": "VIETBANK",
     "pvcombank": "PVCB", "kienlongbank": "KLB", "abbank": "ABB", "scb": "SCB", "baovietbank": "BVB",
 }
-_HOURS = re.compile(r"\d{1,2}\s*(?:h|giờ|:\d{2})|thứ|chủ nhật|mở cửa|t2|cn\b", re.I)
+_HOURS = re.compile(r"\d{1,2}\s*(?:h(?![^\W\d_])|giờ|:\d{2})|thứ|chủ nhật|mở cửa|t2|cn\b", re.I)
 _PHONE = re.compile(r"(?<!\d)(?:\+?84|0)[\s.\-]?(?:\d[\s.\-]?){8,9}\d(?!\d)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _NETWORK = {"facebook": "Facebook", "fb": "Facebook", "instagram": "Instagram", "tiktok": "TikTok", "youtube": "YouTube",
@@ -55,6 +55,8 @@ class SiteInfo(BaseModel):
     bank: dict = {}  # {"code", "bank", "account", "holder"}; code "" = unknown bank, no QR
     policy: list[tuple[str, str]] = []
     lang: str = "vi"
+    place: str = ""  # ward / city from the owner's address, shown on the hero photo
+    notes: list[str] = []  # up to three short true facts under the hero
 
 
 def _address_and_hours(contact: str) -> tuple[str, str]:
@@ -94,6 +96,8 @@ def site_info(copy, real: dict | None) -> SiteInfo:
                  for u in real.get("social") or [] if re.match(r"https://(?:www\.)?\w+", u)],
         bank={"code": bank_code(bank[0]), "bank": bank[0], "account": bank[1], "holder": bank[2]} if bank else {},
         policy=[tuple(x) for x in real.get("policy") or []], lang=copy.lang,
+        place=", ".join(x.strip() for x in address.split(",")[-2:]) if address.count(",") >= 1 else "",
+        notes=[t for t, _ in (real.get("different") or []) if len(t) <= 28][:3] or ([f"Mở cửa {hours}"] if hours else []),
     )
 
 
@@ -103,10 +107,19 @@ def site_file(info: SiteInfo):
     return WorkspaceFile(path="content/site.ts", content=(
         "// THÔNG TIN CHUNG CỦA TRANG — tên, mô tả khi chia sẻ link, liên hệ, mạng xã hội, tài khoản nhận chuyển khoản.\n"
         "// ChromaSwarm ghi lại file này mỗi lần dựng trang; sửa trực tiếp ở đây nếu cần.\n"
-        f"export const SITE = {json.dumps(data, ensure_ascii=False, indent=2)};\n"))
+        "type Site = { name: string; description: string; image: string; logo: string; address: string; hours: string; map: string;\n"
+        "  phone: string; zalo: string; email: string; socials: [string, string][]; policy: [string, string][]; lang: string;\n"
+        "  place: string; notes: string[];\n"
+        "  bank: { code?: string; bank?: string; account?: string; holder?: string } };\n"
+        f"export const SITE: Site = {json.dumps(data, ensure_ascii=False, indent=2)};\n"))
 
 
-def icon_svg(name: str, color: str, fg: str) -> str:
+def icon_svg(name: str, color: str, fg: str, mark: str = "") -> str:
+    from chromaswarm.developer.icons import paths
+    if d := paths(mark):
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="{color}"/>'
+                f'<g transform="translate(14 14) scale(1.5)" fill="none" stroke="{fg}" stroke-width="1.6" stroke-linecap="round" '
+                f'stroke-linejoin="round"><path d="{d}"/></g></svg>\n')
     letter = (name.strip()[:1] or "•").upper()
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="{color}"/>'
             f'<text x="32" y="43" font-family="Georgia, serif" font-size="34" text-anchor="middle" fill="{fg}">'

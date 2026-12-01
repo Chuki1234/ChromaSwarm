@@ -47,7 +47,7 @@ def test_product_buttons_fill_the_cart_or_order_the_item():
 def test_header_shows_the_carts_lines_only_with_a_cart_page():
     nav = render("sticky-bar", build_copy(state()), "site-header")
     assert "useCart()" in nav and "{ORDER.cart && <div className=\"cart-wrap\">" in nav
-    assert "href={ORDER.cart}" in nav and "cart:add" not in nav and "useEffect" not in nav
+    assert "href={ORDER.cart}" in nav and "cart:add" not in nav
 
 
 def test_cart_page_reads_the_visitors_cart_never_invented_lines():

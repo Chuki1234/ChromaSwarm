@@ -78,12 +78,15 @@ def _closest_color_token(tokens: dict[str, str], rgb: str) -> str | None:
     return best
 
 
+GROUNDS = ("--bg-primary", "--bg-surface", "--bg-elevated")  # page grounds; text on an inverted band borrows them
+
+
 def fix_contrast(tokens: TokenFile, reading: ColorReading) -> TokenChange | None:
     values = tokens.values()
     name = _closest_color_token(values, reading.fg)
     bg = parse_css_color(reading.bg)
-    if not name or not bg:
-        return None
+    if not name or not bg or name in GROUNDS:
+        return None  # light text on a light block: darkening the page's own background is never the fix
     fg = parse_css_color(values[name])[0]
     need_w, need_a = (3.0, 45) if _is_large(reading.font_size, reading.font_weight) else (4.5, 60)
     direction = -1 if bg[0].l > 0.5 else 1  # darker text on light ground, lighter on dark
