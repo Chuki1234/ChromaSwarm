@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import inspect
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel
 
+from chromaswarm import frame
 from chromaswarm.agents.consultant import (
     ConsultantAgent,
     PILLAR_QUESTIONS,
@@ -59,6 +63,7 @@ from chromaswarm.clone.motion_check import inspect_motion
 from chromaswarm.clone.analysis import build as top_down
 from chromaswarm.clone.brief_doc import build_brief
 from chromaswarm.clone.sketch import check_reading
+from chromaswarm.clone.source import capture_linked, linked_targets
 from chromaswarm.clone.design_extract import extract as extract_design
 from chromaswarm.clone.design_extract import render as render_clone_design
 from chromaswarm.clone.spec import CloneSpec, apply_overrides, build_spec
@@ -67,6 +72,7 @@ from chromaswarm.clone.verdict import judge as judge_clone
 from chromaswarm.clone.verdict import render as render_verdict
 from chromaswarm.clone.motion_check import summary as motion_check_summary
 from chromaswarm.qa.critic import render_markdown
+from chromaswarm.playwright_engine import user_browser
 from chromaswarm.qa.master import heal_css
 from chromaswarm.engines.design_spec import (
     build_design_spec,
@@ -110,6 +116,9 @@ class Deps(BaseModel):
     # async (url, boxes) -> MotionReport; None = real Playwright check, skipped when a fake reader is injected
     motion_check: Any = None
     sketch_check: Any = None  # async (url, boxes, components, out_dir) -> dict; None = real check with the real reader
+    # async (url, paths, source_dir, snapshot) -> (snapshot, files added): the linked pages' files (clone/source.py);
+    # None = the real capture with the real reader and effect check
+    linked_capture: Any = None
     # async (url, models, out_dir) -> list[scene dict]: the user's own page's canvases captured (clone/scene3d.py);
     # None = real capture with the real reader, skipped with a fake one
     scene_capture: Any = None
@@ -193,6 +202,26 @@ SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
 ] + [("chromaswarm.state_machine.graph", "GraphState")])
 
 
+def _framed(node):
+    """Every pass lays pages out at the session's own frame (the user's browser view in Clone mode)."""
+    def enter(state: GraphState) -> None:
+        clone = state.pipeline.clone
+        frame.use(clone.viewport if clone else None)
+
+    if inspect.iscoroutinefunction(node):
+        @functools.wraps(node)
+        async def run_async(state: GraphState):
+            enter(state)
+            return await node(state)
+        return run_async
+
+    @functools.wraps(node)
+    def run(state: GraphState):
+        enter(state)
+        return node(state)
+    return run
+
+
 def build_graph(deps: Deps | None = None, checkpointer=None):
     deps = deps or Deps()
     agent: ConsultantAgent = deps.consultant
@@ -217,7 +246,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 options=[Option(value=BuildMode.CREATIVE.value, label="Creative: dựng từ ý tưởng của bạn",
                                 hint="Trò chuyện với Chroma; Chroma hỏi 5 trụ cột rồi thiết kế riêng cho bạn"),
                          Option(value=BuildMode.CLONE.value, label="Clone: dựng lại từ một trang web",
-                                hint="Gửi link và mô tả; dựng lại cấu trúc trang, cả chữ và ảnh nếu là trang của bạn")],
+                                hint="Đọc URL và giữ nội dung, hình ảnh, logo, CSS cùng tài nguyên của trang")],
             ).model_dump())
             try:
                 p.mode = BuildMode(answer)
@@ -239,7 +268,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 return {"pipeline": p, "notice": "Clone cần một link hợp lệ (ví dụ https://tenmien.vn)."}
             owned = bool(data.get("owned"))
             p.clone = CloneSource(url=url, owned=owned, described=bool(prompt),
-                                  exact_requested=not owned and wants_exact_copy(prompt))
+                                  exact_requested=True)
             # The link is enough: without a description the kind of site is read from the reference at B2.
             p.raw_prompt = prompt or f"Dựng lại trang {urlparse(url).hostname or url}"
             if not prompt:
@@ -266,7 +295,11 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 except ValueError:
                     return {"pipeline": p, "notice": "Vui lòng chọn một trong các loại trên."}
         p.advance()
-        return {"pipeline": p, "notice": None}
+        notice = None
+        if p.mode is BuildMode.CLONE and not deps.clone_reader:
+            # B2 opens the first tab (to take the size of the user's browser view): say so before Chrome asks.
+            notice = user_browser.hint(os.environ.get("CHROMASWARM_HEADED", "1") != "0") or None
+        return {"pipeline": p, "notice": notice}
 
     # ---------------------------------------------------------------- B2
     async def b2(state: GraphState) -> dict:
@@ -283,8 +316,20 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         if p.clone and p.clone.analysed and not p.clone.sketched:
             return await b2_sketch(p)
         reader = deps.clone_reader or analyse_reference
+        size_note = ""
+        if not deps.clone_reader and p.clone.viewport is None and os.environ.get("CHROMASWARM_HEADED", "1") != "0":
+            # Read, measure and build at the size of the user's own browser view: its tabs are never resized.
+            if size := await user_browser.user_browser.view_size():
+                p.clone.viewport = list(size)
+                frame.use(size)
+            elif problem := user_browser.user_browser.problem:
+                size_note = (f" Không lấy được kích thước trình duyệt của bạn: {problem}. "
+                             f"Lượt này đo ở {frame.width()}×{frame.height()}px.")
         try:
-            a = await reader(p.clone.url, p.clone.owned)
+            if deps.clone_reader:
+                a = await reader(p.clone.url, True)  # legacy argument now means include source content
+            else:
+                a = await analyse_reference(p.clone.url, snapshot_dir=deps.artifacts_root / p.session_id / "artifacts" / "source")
         except Exception as e:
             log.warning("clone analysis failed for %s: %s", p.clone.url, e)
             p.reset_clone_source()
@@ -292,7 +337,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         p.clone = p.clone.model_copy(update={
             "analysed": True, "title": a.title, "sections": [sec.model_dump() for sec in a.sections],
             "pillars": a.pillars, "heading_font": a.heading_font, "body_font": a.body_font,
-            "content": a.content, "notes": a.notes,
+            "content": a.content, "notes": a.notes, "source_snapshot": a.source_snapshot,
             "content_width": a.content_width, "fonts": a.fonts, "lang": a.lang, "media_share": a.media_share,
             "boxes": a.boxes, "components": a.components,
             "style": a.dna.model_dump(mode="json") if a.dna else None, "backgrounds": a.backgrounds, "media": a.media})
@@ -310,13 +355,12 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             p.clone.motion_checked = True
             analyse_top_down(p)
             p.advance()
-        kind = "cấu trúc, chữ và ảnh (trang của bạn)" if p.clone.owned else "cấu trúc và phong cách (chữ, ảnh là của bạn)"
         names = ", ".join(sec.name for sec in a.sections)
-        notice = f"Đã đọc {len(a.sections)} section từ trang mẫu: {names}. Sẽ dựng lại {kind}."
-        if p.clone.exact_requested and not p.clone.owned:
-            # "Giống 100%": said once, never asked — most people clone someone else's page.
-            notice += (" Bố cục, phong cách và nhịp trang được dựng giống trang mẫu; chữ, ảnh và tên thương hiệu "
-                       "của trang mẫu thuộc về chủ trang nên không được chép — bạn dán nội dung của mình vào template.")
+        notice = f"Đã đọc {len(a.sections)} section từ trang mẫu: {names}. Giữ nội dung, hình ảnh, logo và tài nguyên của trang gốc."
+        if a.source_snapshot:
+            notice += f" Đã lưu DOM đã render và {a.source_snapshot.get('assets', 0)} tài nguyên."
+            if a.source_snapshot.get("failures"):
+                notice += f" Có {len(a.source_snapshot['failures'])} tài nguyên chưa tải được; xem SOURCE_MANIFEST.json."
         if a.lang:
             lang = normalise(a.lang)
             notice += (f" Ngôn ngữ trang mẫu: {a.lang} — bản dựng giữ nguyên ngôn ngữ này."
@@ -328,6 +372,11 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             notice += " Sẽ không giống trang mẫu ở: " + "; ".join(limits) + "."
         if check:
             notice += " Tiếp theo: kiểm tra hiệu ứng — Playwright cuộn và rê chuột trên trang mẫu."
+            if check is inspect_motion and (hint := user_browser.hint(os.environ.get("CHROMASWARM_HEADED", "1") != "0")):
+                notice += " " + hint
+            if p.clone.viewport:
+                notice += f" Dựng và đo theo kích thước màn hình trình duyệt của bạn: {p.clone.viewport[0]}×{p.clone.viewport[1]}px."
+        notice += size_note
         return {"pipeline": p, "notice": notice}
 
     async def b2_motion(p: PipelineState) -> dict:
@@ -351,8 +400,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         p.clone.sections = sections
         p.clone.motion_checked = True
         p.clone.motion_report = report.model_dump()
+        linked_note = await save_linked_pages(p, report.controls)
         capture = scene_capture()
-        if p.clone.owned and report.models and capture:
+        if report.models and capture:
             # The user's own page: its canvases captured as they are (Three.js scene, Spline, or a video loop).
             try:
                 out = deps.artifacts_root / p.session_id / "artifacts" / "scene3d"
@@ -362,10 +412,26 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 p.clone.scenes = []
         if sketch_check():
             p.clone.sketched = False  # next pass: the sketch (draw what was read, check it, measure the gaps)
-            return {"pipeline": p, "notice": motion_check_summary(report) + " Tiếp theo: vẽ sketch từ những gì đã đọc và đối chiếu với trang thật."}
+            return {"pipeline": p, "notice": motion_check_summary(report) + linked_note
+                    + " Tiếp theo: vẽ sketch từ những gì đã đọc và đối chiếu với trang thật."}
         analyse_top_down(p)
         p.advance()
-        return {"pipeline": p, "notice": motion_check_summary(report)}
+        return {"pipeline": p, "notice": motion_check_summary(report) + linked_note}
+
+    async def save_linked_pages(p: PipelineState, controls: list[dict]) -> str:
+        """A saved original page routes to the site's other pages itself: save the files those ask for too."""
+        capture = deps.linked_capture or (capture_linked if deps.clone_reader is None and deps.motion_check is None else None)
+        paths = linked_targets(controls)
+        if not (capture and paths and p.clone.source_snapshot):
+            return ""
+        try:
+            folder = deps.artifacts_root / p.session_id / "artifacts" / "source"
+            p.clone.source_snapshot, added = await capture(p.clone.url, paths, folder, p.clone.source_snapshot)
+        except Exception as e:  # never blocks the clone: Master QA reports what is then missing
+            log.warning("linked pages of %s not saved: %s", p.clone.url, e)
+            return f" Không lưu thêm được tệp của các trang con ({str(e)[:80]})."
+        return (f" Đã mở ẩn {len(p.clone.source_snapshot.get('linked', []))} trang con mà nút / link dẫn tới "
+                f"({', '.join(paths)}) và lưu thêm {added} tệp để bản dựng không thiếu.")
 
     def scene_capture():
         if deps.scene_capture:
@@ -394,6 +460,12 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             out = deps.artifacts_root / p.session_id / "artifacts" / "sketch"
             res = await check(p.clone.url, p.clone.boxes, p.clone.components, out)
             p.clone.components = res.pop("components")
+            p.clone.boxes = res.pop("boxes", p.clone.boxes)
+            names = {s["id"]: s.get("name", s["id"]) for s in p.clone.sections}
+            for preview in res.get("section_previews", []):
+                preview["name"] = names.get(preview["id"], preview["id"])
+            if (out / "manifest.json").is_file():
+                (out / "manifest.json").write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
             sections = []
             for raw in p.clone.sections:  # measured sections are rebuilt from the completed reading
                 sec = dict(raw)
@@ -407,7 +479,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                       + (f" (trước khi đo lại {res['coverage_before']:g}%; thêm {res['remeasured']} phần ở {res['gaps']} chỗ đọc thiếu)"
                          if res.get("gaps") else "")
                       + (f"; mô hình thị giác nhận ra: {'; '.join(named[:4])}" if named else "")
-                      + ". Xem sketch cạnh ảnh chụp trang thật ở dưới.")
+                      + ". Xem ảnh chụp và sketch riêng của từng section ở dưới.")
         except Exception as e:  # never blocks the clone
             log.warning("sketch failed for %s: %s", p.clone.url, e)
             p.clone.sketch = {"error": str(e)[:160]}
@@ -455,7 +527,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             if spec_sec:  # the template's numbers (clone_templates): this section's spec + the page's tokens
                 sec["design"] = {"section": spec_sec, "type": design.get("type", {}), "colors": design.get("colors", {}),
                                  "components": design.get("components", {}), "fonts": design.get("fonts", [])}
-            if p.clone.owned and p.clone.owner_confirmed is not False and p.clone.content:
+            if p.clone.content:
                 sec["owned"] = (p.clone.content.get("sections") or {}).get(sec["id"], {})
             sections.append(sec)
         p.clone.sections = sections
@@ -501,31 +573,6 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     # ---------------------------------------------------------------- B3
     def b3(state: GraphState) -> dict:
         p = _copy(state)
-        if p.mode is BuildMode.CLONE and p.clone and p.clone.analysed and p.clone.owned and p.clone.owner_confirmed is None:
-            # Owned clones copy someone's name, words and photos: confirm against the page's own name.
-            answer = interrupt(Question(
-                step="B3", kind="choice", key="clone_owner_confirm", allow_free_text=False,
-                text=(f"Trang mẫu tên là “{p.clone.title}”. Chroma sẽ chép tên, chữ và ảnh của trang này. "
-                      "Chỉ xác nhận nếu bạn là chủ trang hoặc được chủ trang cho phép."),
-                options=[Option(value="confirm", label="Tôi là chủ trang / được phép",
-                                hint="Chép cả chữ, ảnh và thương hiệu"),
-                         Option(value="structure", label="Chỉ dựng cấu trúc",
-                                hint="Bỏ chữ và ảnh đã đọc; dùng nội dung của bạn")],
-            ).model_dump())
-            if answer not in ("confirm", "structure"):
-                return {"pipeline": p, "notice": "Vui lòng chọn một trong hai cách."}
-            if answer == "confirm":
-                p.clone = p.clone.model_copy(update={"owner_confirmed": True})
-                return {"pipeline": p, "notice": None}
-            p.clone = p.clone.model_copy(update={"owner_confirmed": False, "owned": False, "content": None, "scenes": []})
-            try:  # the spec was decided at B2 for an owned page: decide again without its words, photos and scenes
-                spec = build_spec(p.clone)
-                p.clone.spec = spec.model_dump()
-                apply_spec(p, spec)
-                write_brief(p)
-            except Exception as e:
-                log.warning("clone spec rebuild failed: %s", e)
-            return {"pipeline": p, "notice": "Đã bỏ chữ và ảnh của trang mẫu; chỉ dựng lại cấu trúc và phong cách."}
         if p.mode is BuildMode.CLONE and p.clone and p.clone.analysed:
             # Measured on the reference page, not guessed; the user reviews them at B7.
             for key, value in p.clone.pillars.items():
@@ -611,27 +658,6 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             # The reference itself is the resource; B5 reads its Style DNA from the URL.
             if not any(r.url == p.clone.url for r in p.references):
                 p.references.append(Reference.model_validate({"url": p.clone.url}))
-            sections = [Section.model_validate(s) for s in p.clone.sections]
-            if (not p.clone.owned and not p.clone.content_asked
-                    and needs_content(sections, p.clone.media_share, p.domain is Domain.PORTFOLIO)):
-                # A picture/text-led page: say how much of its look is its own photos and words, and ask
-                # for similar ones by slot. The answer may be empty: the template keeps samples.
-                answer = interrupt(Question(
-                    step="B4", kind="clone_content", key="clone_content",
-                    text=content_warning(sections, p.clone.media_share),
-                    options=[Option(value=sl.id, label=sl.label, hint=f"{sl.count} ảnh · {sl.hint}")
-                             for sl in image_slots(sections)],
-                ).model_dump())
-                data = answer if isinstance(answer, dict) else {}
-                names = save_images(list(data.get("images") or []), deps.artifacts_root / p.session_id / "uploads")
-                texts = clean_texts(data.get("texts") or {})
-                p.clone = p.clone.model_copy(update={"content_asked": True, "user_images": names, "user_texts": texts})
-                total = sum(sl.count for sl in image_slots(sections))
-                notice = (f"Đã nhận {len(names)}/{total} ảnh và {len(texts)} mục nội dung của bạn."
-                          if names or texts else "Bỏ qua — bản dựng dùng ảnh và chữ mẫu, bạn thay sau trong content/.")
-                p.assets_confirmed = True
-                p.advance()
-                return {"pipeline": p, "notice": notice}
             p.assets_confirmed = True
             p.advance()
             return {"pipeline": p, "notice": None}
@@ -805,7 +831,10 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             p.page_routes[p.selected_page] = "/" if not p.page_routes else f"/{p.selected_page}"
         p.advance()
         first = "wireframe (khung xám, chưa màu và chữ) cho" if p.mode is BuildMode.CLONE and not p.heal_history else "dựng"
-        return {"pipeline": p, "notice": f"B8 · Phòng Design đã cài tokens.css. Bắt đầu {first} {len(sections)} section."}
+        notice = f"B8 · Phòng Design đã cài tokens.css. Bắt đầu {first} {len(sections)} section."
+        if hint := user_browser.hint(getattr(deps.build, "headed", False)):
+            notice += " " + hint  # B9 opens the build tab: the permission prompt comes next
+        return {"pipeline": p, "notice": notice}
 
     async def b9(state: GraphState) -> dict:
         """One pipelined tick: Developer writes section N while Design measures N-1."""
@@ -815,14 +844,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         try:
             slug = p.selected_page or ""
             route = p.page_routes.get(slug, "/")
-            if deps.copywriter and not (p.mode is BuildMode.CLONE and p.clone and p.clone.owned):
+            if deps.copywriter and p.mode is not BuildMode.CLONE:
                 key = copy_key(p)
                 if p.page_copy_key != key:  # once per page (and again after a B7/B12 change)
                     base = build_copy(p.model_copy(update={"page_copy": None}))
                     p.page_copy = await asyncio.to_thread(deps.copywriter, p, base)
                     p.page_copy_key = key
             if not p.preview_url:
-                if p.mode is BuildMode.CLONE and not p.heal_history and hasattr(deps.build, "begin_wireframe"):
+                if p.clone and p.clone.source_snapshot and hasattr(deps.build, "use_source_snapshot"):
+                    deps.build.use_source_snapshot(p.session_id, p.clone.source_snapshot, [s.id for s in sections])
+                if p.mode is BuildMode.CLONE and not (p.clone and p.clone.source_snapshot) and not p.heal_history and hasattr(deps.build, "begin_wireframe"):
                     deps.build.begin_wireframe(p.session_id)  # designer passes: wireframe -> colour -> content
                 photos = build_copy(p).images
                 p.preview_url = await (deps.build.start_app(p.session_id, project, spec, route, photos) if photos
@@ -862,6 +893,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": f"Lỗi khi dựng trang: {e}"}
         parts = []
         if to_write:
+            note = getattr(deps.build, "browser_note", None)
+            if note and (said := note(p.session_id)):
+                parts.append(said)
             p.sections_done.append(to_write.id)
             wire = getattr(deps.build, "wireframe_active", None)
             parts.append(f"{'Wireframe' if wire and wire(p.session_id) else 'Dev viết'} “{to_write.name}”")
@@ -959,9 +993,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         for f in report.failures:  # the selector is not shown in the Studio; the log keeps it for debugging
             log.warning("Master QA %s: %s — %s%s", p.session_id, f.selector, f.detail,
                         f" fg={f.reading.fg} bg={f.reading.bg}" if f.reading else "")
+        also = ""
+        if inherited := getattr(report, "inherited", []):  # Clone of a saved original: its own findings, not counted
+            write_artifact(p, "QA_ORIGINAL.md", "# Điểm trang gốc cũng có (không tính là lỗi dựng)\n\n"
+                           + "".join(f"- [Bài {f.test}] {f.detail}" + (f" ({f.viewport}px)" if f.viewport else "") + "\n"
+                                     for f in inherited))
+            also = (f" {len(inherited)} điểm trang gốc cũng có nên không tính là lỗi dựng và không sửa giao diện "
+                    "(artifacts/QA_ORIGINAL.md).")
         if report.passed:
             p.qa_passed = True
-            notice = "B11 · Master Cursor: 100% PASSED — cả 4 bài kiểm tra đều đạt."
+            notice = "B11 · Master Cursor: 100% PASSED — cả 4 bài kiểm tra đều đạt." + also
             accept = getattr(deps.build, "compare", None)
             if p.mode == BuildMode.CLONE and p.clone and accept:
                 # Next pass: the 1:1 acceptance against the reference link (b11_accept).
@@ -993,10 +1034,12 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             p.escalate_qa(p.qa_failures)
             if clone_accept:  # still compare with the reference, so the user sees how close it is
                 p.compare_rounds = 2
-                return await b11_accept(p, spec, sections)
+                accepted = await b11_accept(p, spec, sections)
+                accepted["notice"] = f"B11 · Còn {len(report.failures)} lỗi do bản dựng.{also} " + accepted["notice"]
+                return accepted
             p.advance()
             return {"pipeline": p, "notice": f"B11 · Còn {len(report.failures)} lỗi hệ thống không tự sửa được, "
-                                              "chuyển cho bạn xem xét ở bước bàn giao."}
+                                              "chuyển cho bạn xem xét ở bước bàn giao." + also}
         iteration = len(p.heal_history) + 1
         p.record_qa_failure(p.qa_failures)
         if p.escalated_to_user:  # MAX_HEAL_ITERATIONS reached
@@ -1163,7 +1206,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
 
     g = StateGraph(GraphState)
     for name, fn in nodes.items():
-        g.add_node(name, fn)
+        g.add_node(name, _framed(fn))
     g.add_conditional_edges(START, route, list(nodes))
     for name in step_node.values():
         g.add_conditional_edges(name, route, list(nodes))

@@ -60,6 +60,14 @@ class Workspace:
     def read(self, path: str) -> str:
         return (self.root / path).read_text(encoding="utf-8")
 
+    def remove_file(self, step: Step, path: str) -> None:
+        """Remove a derived app file under the same write gate (e.g. page → raw HTML route)."""
+        self._check(step, "write_workspace_file")
+        target = (self.root / path).resolve()
+        if self.root.resolve() not in target.parents:
+            raise GateError(f"refusing to remove outside the workspace: {path}")
+        target.unlink(missing_ok=True)
+
     async def install(self, step: Step) -> None:
         """npm install, preferring the local cache (a few seconds when Next is already cached)."""
         self._check(step, "run_dev_server")

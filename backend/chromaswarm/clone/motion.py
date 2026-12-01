@@ -22,6 +22,8 @@ import contextlib
 
 from playwright.async_api import Page
 
+from chromaswarm import frame
+
 PRE_JS = r"""() => {
   // Below-the-fold elements that start hidden, offset or clipped: candidates for a scroll reveal.
   const vh = innerHeight, pre = new Map();
@@ -442,7 +444,7 @@ def classify_destination(url: str, page_url: str) -> dict:
 
 
 async def click_controls(browser, url: str, controls: list[dict], limit_clicks: int = 12,
-                         width: int = 1440, height: int = 900) -> list[dict]:
+                         width: int | None = None, height: int | None = None) -> list[dict]:
     """What every control does, in a fresh tab each time it has to be clicked (nothing is typed or submitted):
 
     * a link is not clicked: its destination is classified (same page, internal path and its role, external
@@ -451,6 +453,7 @@ async def click_controls(browser, url: str, controls: list[dict], limit_clicks: 
     * a button without a link is clicked for real (up to `limit_clicks`): did the page navigate, open a
       new tab, a dialog, expand something, change its content or scroll?"""
     from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
+    width, height = width or frame.width(), height or frame.height()
     context = await browser.new_context(viewport={"width": width, "height": height})  # its own tabs, cookies
     try:
         return await _click_all(context, goto_ready, url, controls, limit_clicks)

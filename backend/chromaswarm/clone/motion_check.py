@@ -1,7 +1,8 @@
 """Clone B2 · effect check: drive the reference page with Playwright and find out how it moves.
 
-A step of its own, after the structure is read. The page is opened again (in a visible window when
-CHROMASWARM_HEADED is not 0, with the Motion Inspector cursor) and operated like a person would:
+A step of its own, after the structure is read. The page is opened again (when CHROMASWARM_HEADED is not 0:
+in a new tab of the user's browser, else a window of Chroma's own — playwright_engine/user_browser.py — with
+the Motion Inspector cursor) and operated like a person would:
 
 1. before anything scrolls, every below-the-fold element that starts hidden / offset / clipped is noted;
 2. parallax: the page is scrolled 400px and elements drifting against it are measured (ratio);
@@ -14,7 +15,8 @@ CHROMASWARM_HEADED is not 0, with the Motion Inspector cursor) and operated like
    preview images, underlines, with their transition duration and easing;
 6. every control: where a link goes (same page / internal path and its role / external host / broken),
    and what a button without a link does when clicked for real in a fresh tab (navigates, opens a tab,
-   a dialog, expands, changes content, scrolls). Nothing is typed, no form is submitted;
+   a dialog, expands, changes content, scrolls). Nothing is typed, no form is submitted. These clicks run in
+   a hidden browser of Chroma's own, never in the user's: nothing acts on an account they are signed in to;
 7. what plays by itself right after load (intro animations, decorative loops), and marquees that run
    up / down as well as sideways.
 
@@ -35,7 +37,9 @@ from playwright.async_api import async_playwright
 from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
 from pydantic import BaseModel
 
+from chromaswarm import frame
 from chromaswarm.clone import motion
+from chromaswarm.playwright_engine import user_browser as tabs
 from chromaswarm.playwright_engine.swarm import Agent, SwarmOverlay
 
 EFFECT_LABEL = {
@@ -81,6 +85,7 @@ class Model3D(BaseModel):
 
 
 class MotionReport(BaseModel):
+    browser_note: str = ""  # why the check ran in Chroma's own window instead of a tab of the user's browser
     has_motion: bool
     items: list[MotionItem] = []
     libs: list[str] = []
@@ -284,9 +289,9 @@ async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model
     per_section: dict[str, int] = {}
     for n, c in enumerate((await page.evaluate(CANVAS_JS))[:FRAMED]):
         sid = next((k for k, b in boxes.items() if b["top"] <= c["top"] + c["h"] / 2 <= b["top"] + max(b["height"], 1)), "page")
-        box = boxes.get(sid) or {"top": 0, "left": 0, "width": 1440, "height": c["h"]}
+        box = boxes.get(sid) or {"top": 0, "left": 0, "width": frame.width(), "height": c["h"]}
         k = per_section[sid] = per_section.get(sid, 0) + 1
-        covers = c["w"] * c["h"] >= 0.8 * float(box.get("width") or 1440) * float(box.get("height") or 1)
+        covers = c["w"] * c["h"] >= 0.8 * float(box.get("width") or frame.width()) * float(box.get("height") or 1)
         place = {"id": f"{sid}-3d-{k}", "x": round(c["left"] - float(box.get("left") or 0)), "y": round(c["top"] - float(box.get("top") or 0)),
                  "behind": bool(c.get("under") or covers), "fixed": bool(c.get("fixed")), "decorative": bool(c.get("decorative"))}
         if n >= WATCHED:
@@ -298,7 +303,7 @@ async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model
         await page.evaluate("(y) => scrollTo(0, y)", max(0, c["top"] - 120))
         await asyncio.sleep(0.5)
         top = await page.evaluate("(y) => y - scrollY", c["top"])
-        clip = {"x": max(0, c["left"]), "y": max(0, top), "width": min(c["w"], 1440 - max(0, c["left"])), "height": min(c["h"], 880)}
+        clip = {"x": max(0, c["left"]), "y": max(0, top), "width": min(c["w"], frame.width() - max(0, c["left"])), "height": min(c["h"], frame.height() - 20)}
         if clip["width"] < 20 or clip["height"] < 20:
             continue
         if overlay:
@@ -306,14 +311,14 @@ async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model
                 await overlay.note(Agent.INSPECTOR, f"Quan sát canvas {c['w']}×{c['h']}px: chuyển động, phản ứng chuột")
         shots = []
         for _ in range(3):
-            shots.append("data:image/png;base64," + base64.b64encode(await page.screenshot(clip=clip)).decode())
+            shots.append("data:image/png;base64," + base64.b64encode(await page.screenshot(clip=clip, scale="css")).decode())
             await asyncio.sleep(0.4)
         await page.mouse.move(clip["x"] + clip["width"] * 0.2, clip["y"] + clip["height"] * 0.5)
         await asyncio.sleep(0.2)
-        a = await page.screenshot(clip=clip)
+        a = await page.screenshot(clip=clip, scale="css")
         await page.mouse.move(clip["x"] + clip["width"] * 0.8, clip["y"] + clip["height"] * 0.3, steps=8)
         await asyncio.sleep(0.4)
-        b = await page.screenshot(clip=clip)
+        b = await page.screenshot(clip=clip, scale="css")
         await page.mouse.move(2, 2)
         idle = await page.evaluate(DIFF_JS, shots)
         moved = await page.evaluate(DIFF_JS, ["data:image/png;base64," + base64.b64encode(x).decode() for x in (a, b)])
@@ -337,14 +342,21 @@ def _headed() -> bool:
 
 
 async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None = None,
-                         width: int = 1440, height: int = 900) -> MotionReport:
+                         width: int | None = None, height: int | None = None) -> MotionReport:
     """Open the reference, operate it and measure every effect (module docstring)."""
     headed = _headed() if headed is None else headed
+    width, height = width or frame.width(), height or frame.height()
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=not headed,
-                                           args=["--window-size=1440,1000", "--window-position=0,0"] if headed else [])
+        tab = await tabs.user_browser.open_tab() if headed else None
+        note = tabs.user_browser.note() if headed and tabs.enabled() and tab is None else ""
+        browser = clicker = None
         try:
-            page = await browser.new_page(viewport={"width": width, "height": height})
+            if tab:
+                page = tab  # the user's tab, at its own size
+            else:
+                browser = await pw.chromium.launch(headless=not headed,
+                                                   args=[f"--window-size={width},{height + 100}", "--window-position=0,0"] if headed else [])
+                page = await browser.new_page(viewport={"width": width, "height": height})
             await goto_ready(page, url)
             loaded: dict = {}
             with contextlib.suppress(Exception):  # right away: an intro plays in the first second
@@ -398,13 +410,20 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
                 controls = await motion.sweep_controls(page, on_hover=on_hover if overlay else None)
             with contextlib.suppress(Exception):
                 await say("Bấm thử từng nút: nút dẫn tới đâu, mở gì")
-                controls = await motion.click_controls(browser, url, controls, width=width, height=height)
+                clicker = await pw.chromium.launch() if headed else browser  # hidden, signed in to nothing
+                controls = await motion.click_controls(clicker, url, controls, width=width, height=height)
             if overlay:
                 with contextlib.suppress(Exception):
                     await overlay.hud(None)
         finally:
-            await browser.close()
+            if tab:
+                await tabs.user_browser.close_tab(tab)
+            if clicker and clicker is not browser:
+                await clicker.close()
+            if browser:
+                await browser.close()
     report = build_report(boxes, timed, post, parallax, steps)
+    report.browser_note = note
     add_intro(report, boxes, loaded)
     for m in models:
         report.items.append(MotionItem(effect="canvas-3d", section=m.section, label="Mô hình 3D / canvas", how=m.how,
@@ -420,9 +439,10 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
 
 def summary(report: MotionReport) -> str:
     """One line for the Studio notice."""
+    note = f" {report.browser_note}" if report.browser_note else ""
     if not report.has_motion:
         return (f"Kiểm tra hiệu ứng: đã cuộn {report.steps} màn hình và rê chuột {report.hovered} phần tử — "
-                "trang mẫu không có hiệu ứng hay animation nào đáng kể.")
+                "trang mẫu không có hiệu ứng hay animation nào đáng kể." + note)
     kinds = list(dict.fromkeys(i.label.lower() for i in report.items))
     out = (f"Kiểm tra hiệu ứng: đã cuộn {report.steps} màn hình và rê chuột {report.hovered} phần tử — "
            f"tìm thấy {len(report.items)} hiệu ứng ({', '.join(kinds)}), đã đo thời gian, độ trượt và easing để dựng lại.")
@@ -430,4 +450,4 @@ def summary(report: MotionReport) -> str:
         out += f" Thư viện: {', '.join(report.libs)}."
     if report.unsupported:
         out += f" Không dựng lại được bằng CSS: {', '.join(report.unsupported)}."
-    return out
+    return out + note

@@ -30,6 +30,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+from chromaswarm import frame
 from chromaswarm.playwright_engine.style_dna_scraper import open_settled
 
 log = logging.getLogger(__name__)
@@ -231,7 +232,7 @@ async def capture_scenes(url: str, models: list[dict], out_dir: Path, *, sample_
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(args=LAUNCH_ARGS)
         try:
-            context = await browser.new_context(viewport={"width": 1440, "height": 900})
+            context = await browser.new_context(viewport=frame.viewport())
             await context.add_init_script(script=INIT_JS)
             page = await context.new_page()
             page.on("request", lambda r: splines.append(r.url) if SPLINE_URL.match(r.url) else None)

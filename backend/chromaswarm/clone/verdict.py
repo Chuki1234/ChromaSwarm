@@ -89,5 +89,5 @@ def render(v: Verdict, url: str) -> str:
     if v.next_steps:
         out += ["", "## Cần làm tiếp", *[f"- {s}" for s in v.next_steps]]
     out += ["", "Mỗi mục lấy từ DESIGN.md trích ngược của trang mẫu (khung section, đệm, vị trí, kích thước, kiểu chữ, màu, "
-            "bo góc, hiệu ứng). Chữ và hình không được so: clone cấu trúc không chép chúng."]
+            "bo góc, hiệu ứng). Nội dung và tài nguyên nguồn được giữ; điểm này chỉ đo hình học và style, không chứng minh toàn bộ hành vi giống 100%."]
     return "\n".join(out) + "\n"

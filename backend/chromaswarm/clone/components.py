@@ -28,6 +28,11 @@ from pydantic import BaseModel
 
 COMPONENTS_JS = r"""(args) => {
   const { boxes, built, limit } = args;            // boxes: [{key, top, left, width, height}] (page px)
+  // Endless animations (marquees, moving columns) are read at their first frame, then let run again: every
+  // reading, of the reference and of the rebuild, finds their pieces in the same places.
+  const held = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations === Infinity)
+    .map(a => ({ a, at: a.currentTime, running: a.playState === "running" }));
+  for (const { a } of held) { a.pause(); a.currentTime = 0; }
   const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   const rgba = c => { pixel.clearRect(0,0,1,1); pixel.fillStyle = "#000"; pixel.fillStyle = c; pixel.fillRect(0,0,1,1);
                       const d = pixel.getImageData(0,0,1,1).data; return [d[0], d[1], d[2], d[3] / 255]; };
@@ -58,13 +63,51 @@ COMPONENTS_JS = r"""(args) => {
     boxOf[s.getAttribute("data-swarm-section")] = { top: r.top + sy, left: r.left, width: r.width, height: r.height };
   } else for (const b of boxes) boxOf[b.key] = b;
   const ownText = el => [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
+  // Measure glyph fragments, not the paragraph's block rectangle. Every wrapped line keeps its
+  // own width and offset (including centred/right-aligned last lines); never return the words.
+  const textLines = (el, r) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const fragments = [];
+    for (let n; (n = walker.nextNode());) {
+      if (!n.textContent.trim()) continue;
+      const range = document.createRange(); range.selectNodeContents(n);
+      for (const q of range.getClientRects()) if (q.width > 0.5 && q.height > 0.5)
+        fragments.push({x:q.left-r.left, y:q.top-r.top, w:q.width, h:q.height});
+    }
+    const rows = [];
+    for (const q of fragments.sort((a,b) => a.y-b.y || a.x-b.x)) {
+      const row = rows.find(a => Math.abs((a.y+a.h/2)-(q.y+q.h/2)) < Math.min(a.h,q.h)*0.5);
+      if (!row) rows.push({...q});
+      else { const right=Math.max(row.x+row.w,q.x+q.w), bottom=Math.max(row.y+row.h,q.y+q.h);
+        row.x=Math.min(row.x,q.x); row.y=Math.min(row.y,q.y); row.w=right-row.x; row.h=bottom-row.y; }
+    }
+    return rows.slice(0,160).map(q => Object.fromEntries(Object.entries(q).map(([k,v]) => [k,Math.round(v*10)/10])));
+  };
+  // Neutral vector geometry only: no SVG markup, scripts, text, URLs, or embedded images.
+  const vectorOf = el => {
+    if (el.tagName.toLowerCase() !== 'svg') return null;
+    const vb=el.viewBox.baseVal, shapes=[];
+    const attrs=['d','points','x','y','width','height','rx','ry','cx','cy','r','x1','y1','x2','y2'];
+    const root=el.getCTM(); if (!root) return null;
+    for (const s of el.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon')) {
+      if (s.closest('defs,clipPath,mask,symbol')) continue;
+      const cs=getComputedStyle(s); if(cs.display==='none' || cs.visibility==='hidden') continue;
+      const a={};
+      for(const k of attrs) { const v=s.getAttribute(k); if(v && v.length<16000 && /^[\d\s.,+eEa-zA-Z-]+$/.test(v)) a[k]=v; }
+      const m=s.getCTM(); if(!m) continue;
+      const t=root.inverse().multiply(m);
+      a.transform=`matrix(${[t.a,t.b,t.c,t.d,t.e,t.f].join(' ')})`;
+      a.fill=cs.fill==='none'?'none':'ink'; a.stroke=cs.stroke==='none'?'none':'ink';
+      a['stroke-width']=String(px(cs.strokeWidth)||1); a['fill-rule']=cs.fillRule;
+      shapes.push({tag:s.tagName.toLowerCase(),attrs:a}); if(shapes.length>=100) break;
+    }
+    return shapes.length ? {viewBox: vb.width ? [vb.x,vb.y,vb.width,vb.height] : [0,0,el.clientWidth,el.clientHeight], shapes} : null;
+  };
   const opaque = c => c[3] > 0.05;
   const kindOf = (el, cs, r) => {
     const t = el.tagName;
     if (/^H[1-6]$/.test(t)) return ["heading", +t[1]];
-    if (t === "IMG" || t === "VIDEO" || t === "CANVAS" || t === "PICTURE") return r.width >= 24 && r.height >= 24 ? ["image", 0] : null;
-    // SVG: illustrations, and wordmark logos (wide and short, ~100×24) — not inline icons.
-    if (t === "svg" || t === "SVG") return (r.width >= 64 && r.height >= 64) || (r.width >= 40 && r.height >= 12 && r.width * r.height >= 900) ? ["image", 0] : null;
+    if (["IMG", "VIDEO", "CANVAS", "PICTURE", "svg", "SVG"].includes(t)) return ["image", 0];
     if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") return cs.type === "hidden" ? null : ["input", 0];
     const bg = rgba(cs.backgroundColor), bw = px(cs.borderTopWidth) + px(cs.borderBottomWidth);
     // A control drawn as plain text (no fill, no border) reads as a link, whatever its tag.
@@ -74,8 +117,9 @@ COMPONENTS_JS = r"""(args) => {
     if (cs.backgroundImage.includes("url(") && r.width >= 120 && r.height >= 80 && !ownText(el)) return ["image", 0];
     const box = boxOf[rootOf(el)];
     const framed = opaque(bg) || bw > 0 || cs.boxShadow !== "none";
-    if (framed && box && r.width >= 160 && r.height >= 120 && r.width < box.width * 0.9
-        && el.querySelector("img, picture, video, svg, h2, h3, h4, h5, h6")) return ["card", 0];
+    if (framed && box && r.width >= 120 && r.height >= 36 && r.width < box.width * 0.9
+        && (el.querySelector("img, picture, video, svg, h2, h3, h4, h5, h6, p, blockquote, button, [role=button]")
+          || (el.textContent || "").trim().length >= 20)) return ["card", 0];
     if (ownText(el)) {
       if (px(cs.fontSize) >= 28) return ["heading", 0];
       return [t === "A" ? "link" : "text", 0];
@@ -99,7 +143,8 @@ COMPONENTS_JS = r"""(args) => {
       const inside = texts.filter(t => c.contains(t.e));
       const small = inside.filter(t => t.fs <= 14).length;
       // Mostly small labels / code lines (a window title may be a little larger), never a section heading.
-      if (small >= 8 && small >= 0.8 * inside.length && !inside.some(t => t.fs >= 20)) mockups.add(c);
+      const longCopy = inside.filter(t => (t.e.textContent || '').trim().length > 100).length;
+      if (small >= 8 && small >= 0.8 * inside.length && !inside.some(t => t.fs >= 20) && longCopy < 2) mockups.add(c);
     }
   }
   const glCanvas = built ? [] : [...document.querySelectorAll("canvas")].map(c => c.getBoundingClientRect()).filter(c => c.width > 80 && c.height > 40);
@@ -111,18 +156,22 @@ COMPONENTS_JS = r"""(args) => {
     if (k[0] !== "card" && k[0] !== "image") taken.add(el);
     const box = boxOf[key];
     const fg = rgba(cs.color), bg = rgba(cs.backgroundColor);
+    let cx=r.left,cy=r.top,cr=r.right,cb=r.bottom;
+    for(let p=el.parentElement;p && p!==document.body;p=p.parentElement){
+      const s=getComputedStyle(p),q=p.getBoundingClientRect();
+      if(s.overflowX!=='visible'){cx=Math.max(cx,q.left);cr=Math.min(cr,q.right);}
+      if(s.overflowY!=='visible'){cy=Math.max(cy,q.top);cb=Math.min(cb,q.bottom);}
+    }
     // Text pieces: how many characters they hold (a number, never the words) and the size of their biggest
     // glyphs (a link or button may carry its label in a larger inner span).
-    let chars = 0, fsMax = px(cs.fontSize), tw = 0, tx = 0;
+    let chars = 0, fsMax = px(cs.fontSize), tw = 0, tx = 0, lines = [];
     if (["heading", "text", "link", "button"].includes(k[0])) {
       chars = (el.textContent || "").replace(/\s+/g, " ").trim().length;
       // How wide the words really run (a block heading is often far wider than its lines).
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const rs = [...range.getClientRects()].filter(q => q.width > 1);
-      if (rs.length) {
-        tw = Math.round(Math.max(...rs.map(q => q.right)) - Math.min(...rs.map(q => q.left)));
-        tx = Math.round(Math.min(...rs.map(q => q.left)) - r.left);  // where the words start inside the box
+      lines = textLines(el,r);
+      if (lines.length) {
+        tw = Math.round(Math.max(...lines.map(q => q.x+q.w)) - Math.min(...lines.map(q => q.x)));
+        tx = Math.round(Math.min(...lines.map(q => q.x)));
       }
       for (const d of el.querySelectorAll("*")) {
         if ([...d.childNodes].some(x => x.nodeType === 3 && x.textContent.trim())) fsMax = Math.max(fsMax, px(getComputedStyle(d).fontSize));
@@ -131,13 +180,18 @@ COMPONENTS_JS = r"""(args) => {
     const comp = {
       kind: k[0], level: k[1],
       x: Math.round(r.left - box.left), y: Math.round(r.top + sy - box.top), w: Math.round(r.width), h: Math.round(r.height),
-      fs: Math.round(fsMax * 10) / 10, fw: px(cs.fontWeight) || 400, chars, tw, tx,
+      fs: Math.round(fsMax * 10) / 10, fw: px(cs.fontWeight) || 400, chars, tw, tx, lines, align:cs.textAlign,
       lh: cs.lineHeight === "normal" ? 0 : Math.round(px(cs.lineHeight) / Math.max(px(cs.fontSize), 1) * 100) / 100,
       ls: Math.round(px(cs.letterSpacing) * 10) / 10, tt: cs.textTransform === "uppercase" ? "uppercase" : "",
-      color: hex(fg), bg: opaque(bg) ? hex(bg) : null, radius: Math.round(px(cs.borderTopLeftRadius)),
+      color: hex(fg), bg: opaque(bg) ? hex(bg) : null,
+      radius: Math.round(Math.min(r.width/2,r.height/2,cs.borderTopLeftRadius.includes('%') ? Math.min(r.width,r.height)*px(cs.borderTopLeftRadius)/100 : px(cs.borderTopLeftRadius))),
       pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map(v => Math.round(px(v))),
       border: Math.round(px(cs.borderTopWidth)), shadow: cs.boxShadow !== "none",
       media: k[0] === "image" ? (mockups.has(el) ? "mockup" : el.tagName.toLowerCase()) : "",
+      media_role: k[0] === 'image' ? (/logo|brand|wordmark/i.test([el.getAttribute('alt'),el.getAttribute('class'),el.getAttribute('aria-label'),el.getAttribute('src')].join(' '))
+        || (el.closest('header,footer') && el.getAttribute('alt') && !mockups.has(el)) ? 'logo' : r.width <= 64 && r.height <= 64 ? 'icon' : 'image') : '',
+      vector: k[0] === 'image' && r.width*r.height < box.width*box.height*0.5 ? vectorOf(el) : null,
+      clip: {x:cx-r.left,y:cy-r.top,w:Math.max(0,cr-cx),h:Math.max(0,cb-cy)},
     };
     if (built) {
       const i = out[key].length;
@@ -185,6 +239,7 @@ COMPONENTS_JS = r"""(args) => {
     if (cs.display === "none") continue;
     const r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
+    if (el.parentElement?.closest('svg') || (el.tagName === 'IMG' && el.parentElement?.tagName === 'PICTURE')) continue;
     // Big words hidden in the DOM and painted by a canvas over the same spot (WebGL type) are what people see.
     const gl = !built && px(cs.fontSize) >= 28 && ownText(el) && glCanvas.some(c => {
       const ix = Math.max(0, Math.min(r.right, c.right) - Math.max(r.left, c.left));
@@ -212,13 +267,30 @@ COMPONENTS_JS = r"""(args) => {
         const iy = Math.max(0, Math.min(r.bottom, fr.bottom) - Math.max(r.top, fr.top));
         shown = Math.min(shown, (ix * iy) / (r.width * r.height));
       }
-      if (shown <= 0.3) continue;
+      if (shown <= 0.01) continue;
+    }
+    // CSS-drawn icon backgrounds/badges/avatars have no img/SVG node of their own.
+    const smallMark = ['DIV','SPAN','I'].includes(el.tagName) && r.width <= 64 && r.height <= 64
+      && !el.textContent.trim() && (opaque(rgba(cs.backgroundColor)) || cs.backgroundImage!=='none' || px(cs.borderTopWidth)>0);
+    if(smallMark){
+      if(add(el,cs,r,['image',0])) { const c=out[rootOf(el)].at(-1);c.media_role='icon';c.media='shape'; }
+      continue;
+    }
+    // Empty gradient layers fade the ends of clipped card tracks; keep their measured paint on top.
+    if(!built && !el.textContent.trim() && !el.children.length && cs.position==='absolute' && px(cs.zIndex)>0
+       && cs.backgroundImage.startsWith('linear-gradient(') && r.width>120 && r.height>16){
+      const key=rootOf(el), b=boxOf[key];
+      const stops=[...cs.backgroundImage.matchAll(/rgba?\([^)]*\)(?:\s+([\d.]+)%)?/g)].map(m=>({color:rgba(m[0].match(/rgba?\([^)]*\)/)[0]),offset:m[1]===undefined?null:+m[1]/100}));
+      if(b && stops.length>=2){
+        (b.sketch_overlays ??= []).push({x:r.left-b.left,y:r.top+sy-b.top,w:r.width,h:r.height,
+          horizontal:/to (left|right)/.test(cs.backgroundImage),reverse:/to (top|left)/.test(cs.backgroundImage),
+          stops:stops.map((s,i)=>({...s,offset:s.offset??i/(stops.length-1)}))});
+      }
     }
     if (mockups.size && !mockups.has(el) && [...mockups].some(m => m.contains(el))) continue;
     const k = mockups.has(el) ? ["image", 0] : kindOf(el, cs, r);
     if (!k) continue;
-    // Decorative media (wave canvases, background art) stays out; a decorative wordmark is kept above.
-    if (!built && (k[0] === "image" || k[0] === "card") && el.closest("[aria-hidden=true]")) continue;
+    // aria-hidden affects assistive technology, not whether reference artwork/mockups are visible.
     // Text inside a heading / button / link already taken is part of it, not a component of its own.
     if (["text", "link", "heading"].includes(k[0])) {
       let p = el.parentElement, inside = false;
@@ -227,6 +299,7 @@ COMPONENTS_JS = r"""(args) => {
     }
     if (!built && split(el, cs, r, k)) continue;
     add(el, cs, r, k);
+    if (k[0] === 'card' && ownText(el)) add(el, cs, r, ['text',0]);
   }
   if (!built) {
     // A section's box covers all of its pieces (widened sideways where they lie outside its block).
@@ -241,6 +314,7 @@ COMPONENTS_JS = r"""(args) => {
       }
     }
   }
+  for (const h of held) { h.a.currentTime = h.at; if (h.running) h.a.play(); }
   return { comps: out, boxes: boxOf };
 }"""
 
@@ -329,6 +403,11 @@ class Comp(BaseModel):
     chars: int = 0  # text pieces: how many characters (never the text itself)
     tw: int = 0  # text pieces: how wide the words actually run (px), often narrower than the box
     tx: int = 0  # text pieces: where the words start inside the box (px from its left edge)
+    lines: list[dict[str, float]] = []  # per-line glyph rectangles relative to the component
+    align: str = "left"
+    media_role: str = ""  # image / logo / icon; kept as kind=image for the build/matcher
+    vector: dict | None = None  # allowlisted monochrome SVG geometry, never raw markup
+    clip: dict[str, float] | None = None  # visible intersection with ancestor overflow boxes
     media: str = ""  # images: img / svg / video / canvas (3D, WebGL) / picture / mockup (an app screen in HTML) / div
     sel: str | None = None  # rebuilt page only: a stable selector inside its section
     i: int | None = None  # index within its section (data-cs-comp / data-cs-ref attribute)
@@ -622,7 +701,7 @@ def render_compare(result: dict, url: str) -> str:
              f"{result.get('rounds', 0)} vòng tinh chỉnh · đã chỉnh {result.get('tuned_total', result.get('tuned', 0))} thuộc tính.", "",
              "Mỗi section: component (tiêu đề, chữ, link, nút, ảnh, ô nhập, thẻ) của trang mẫu được ghép với component "
              "cùng loại ở vị trí gần nhất trên bản dựng. Điểm = 40% đủ component · 30% vị trí và kích thước · "
-             "20% kiểu chữ, bo góc, đổ bóng · 10% chiều cao section. Chữ và ảnh không được so (structure clone không chép chúng).", "",
+             "20% kiểu chữ, bo góc, đổ bóng · 10% chiều cao section. Đây là chỉ số component/style; nội dung và tài nguyên được kiểm chứng riêng.", "",
              "| Section | Giống | Component | Vị trí | Kiểu | Cao (mẫu → dựng) |", "|---|---|---|---|---|---|"]
     for s in result.get("sections", []):
         pr = s["parts"]

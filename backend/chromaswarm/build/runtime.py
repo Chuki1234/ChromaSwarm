@@ -12,15 +12,17 @@ import contextlib
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from playwright.async_api import Browser, Page, Playwright, async_playwright
 from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel
 
+from chromaswarm import frame
 from chromaswarm.agents.planner import Section
 from chromaswarm.attachments import AttachmentStore
 from chromaswarm.design.dept import TokenChange, TokenFile, fix_contrast, repair
@@ -30,10 +32,12 @@ from chromaswarm.developer.nextjs import (WorkspaceFile, content_file, heal_file
 from chromaswarm.clone import components as cmp
 from chromaswarm.clone import motion as motion_probe
 from chromaswarm.clone.motion_check import build_report as motion_report
+from chromaswarm.clone.reader import analyse as analyse_reference
 from chromaswarm.playwright_engine.style_dna_scraper import SETTLE_JS
 from chromaswarm.mcp_motion.client import MotionEffect, build_effects
 from chromaswarm.mcp_motion.server import pick_effect
 from chromaswarm.developer.workspace import TOKENS_PATH, DevServer, Workspace
+from chromaswarm.playwright_engine import user_browser as tabs
 from chromaswarm.engines.design_spec import DesignSpec
 from chromaswarm.playwright_engine.swarm import Agent, ColorReading, Finding, SwarmOverlay, design_pass
 from chromaswarm.clone.fidelity import Fidelity, score, snapshot_page
@@ -91,8 +95,11 @@ class _Session:
     workspace: Workspace
     server: DevServer
     pw: Playwright | None = None
-    browser: Browser | None = None
-    page: Page | None = None
+    browser: Browser | None = None  # headless, Chroma's own: clean pages for measuring, scoring and drawing
+    window: Browser | None = None  # a visible window of Chroma's own, only when no tab of the user's browser opens
+    page: Page | None = None  # the build page the user watches
+    url: str = ""
+    browser_note: str = ""  # why the build runs in its own window instead of a tab (said once)
     overlay: SwarmOverlay | None = None
     console_errors: list[str] = field(default_factory=list)
     base_url: str | None = None
@@ -102,6 +109,11 @@ class _Session:
     content: dict[str, dict[str, tuple[Section, dict]]] = field(default_factory=dict)
     # Designer passes (Clone): wireframe (greys + skeleton copy) -> colour -> content. Photos wait for content.
     wireframe: bool = False
+    source_snapshot: bool = False
+    source_sections: list[str] = field(default_factory=list)  # the saved page's sections that are built
+    source_missing: set[str] = field(default_factory=set)  # paths the original itself fails to serve
+    source_url: str = ""  # the original page, which Master QA judges the saved copy against
+    source_baseline: QaReport | None = None  # Master QA's findings on the original (read once)
     photos: list[str] = field(default_factory=list)
     # Clone: the reference's components / boxes per section (from B2) and match.css blocks per page+section.
     ref_components: dict[str, list[dict]] = field(default_factory=dict)
@@ -139,7 +151,7 @@ HANDOVER_BAR_JS = r"""(options) => {
     .status { color: #F5B400; }
   </style><div class="bar" role="region" aria-label="Bàn giao ChromaSwarm">
     <h2>Đã bàn giao trang</h2>
-    <p>Dùng thử ngay trên cửa sổ này, rồi chọn bước tiếp theo:</p></div>`;
+    <p>Dùng thử ngay tại đây, rồi chọn bước tiếp theo:</p></div>`;
   const bar = root.querySelector('.bar');
   const lock = (msg) => {
     bar.querySelectorAll('button, textarea').forEach(x => x.disabled = true);
@@ -200,6 +212,38 @@ class LocalBuildRuntime:
         ws.write(Step.B8_DESIGN, WorkspaceFile(path=TOKENS_PATH, content=tokens_css))
 
     # -------------------------------------------------------------- B9
+    def use_source_snapshot(self, session: str, snapshot: dict, sections: list[str]) -> None:
+        """Import captured source DOM/assets directly; template/sample generation must not replace them."""
+        s = self._s(session)
+        source = self.root / session / "artifacts" / "source"
+        if not (source / "index.html").is_file():
+            raise ValueError("Không có bundle nguồn; cần đọc lại URL trước khi dựng.")
+        for path in source.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                rel = path.relative_to(source).as_posix()  # clone/source.py: root/<path> keeps the original address
+                to = "public/" + rel[len("root/"):] if rel.startswith("root/") else "public/reference/" + rel
+                s.workspace.copy_file(Step.B9_DEVELOP, path, to)
+        skipped = set(snapshot.get("sections", [])) - set(sections)
+        if skipped:
+            entry = s.workspace.root / "public/reference/index.html"
+            css = "".join(f'[data-swarm-section={json.dumps(sid)}]{{display:none!important}}' for sid in skipped)
+            s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="public/reference/index.html",
+                              content=entry.read_text().replace("</head>", f"<style>{css}</style></head>")))
+        s.workspace.remove_file(Step.B9_DEVELOP, "app/page.tsx")
+        s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="app/route.ts", content='''import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+export const dynamic = "force-dynamic";
+export async function GET() {
+  const html = await readFile(join(process.cwd(), "public/reference/index.html"), "utf8");
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+'''))
+        s.source_snapshot, s.wireframe = True, False
+        s.source_sections = [i for i in snapshot.get("sections", []) if i in sections]
+        s.source_url, s.source_baseline = str(snapshot.get("url") or ""), None
+        s.source_missing = {urlsplit(f["url"]).path for f in snapshot.get("failures", []) if str(f.get("url", "")).startswith("http")
+                            and str(f.get("reason", "")).startswith("HTTP 4")}
+
     async def start_app(self, session: str, project: str, spec: DesignSpec, route: str = "/",
                         photos: list[str] | None = None) -> str:
         s = self._s(session)
@@ -221,30 +265,91 @@ class LocalBuildRuntime:
             s.workspace.write(Step.B9_DEVELOP, wireframe_file(spec))
         s.route = route
         page_path = s.workspace.root / page_file([], route=route).path
-        if not page_path.exists():
+        if not page_path.exists() and not s.source_snapshot:
             s.workspace.write(Step.B9_DEVELOP, page_file([], route=route))
         await s.workspace.install(Step.B9_DEVELOP)
         s.base_url = await s.server.start(Step.B9_DEVELOP)
         url = s.base_url.rstrip("/") + (route if route != "/" else "")
-        if s.page is None:
-            s.pw = await async_playwright().start()
-            # A visible window sized to the page (1440×900 viewport + the browser frame): never a cut-off page or
-            # a blank strip beside it, whatever the screen.
-            s.browser = await s.pw.chromium.launch(headless=not self.headed,
-                                                   args=["--window-size=1440,1000", "--window-position=0,0"] if self.headed else [])
-            s.page = await s.browser.new_page(viewport={"width": 1440, "height": 900})
-            s.page.on("console", lambda m: s.console_errors.append(m.text) if m.type == "error" else None)
-            s.page.on("pageerror", lambda e: s.console_errors.append(str(e)))
-            await s.page.expose_binding("__chromaswarmChoice", lambda _src, value: self._choice(session, value))
-            await s.page.goto(url)
-            s.overlay = await SwarmOverlay.attach(s.page, instant=not self.headed, speed=self.speed)
+        if s.page is None or s.page.is_closed():
+            await self._open_page(session, s, url)
         else:
+            if tabs.in_tab(s.page):
+                await s.page.bring_to_front()
             await s.page.evaluate("() => document.querySelector('chromaswarm-handover')?.remove()")
             await s.page.goto(url)
             assert s.overlay
             await s.overlay.resume()  # a new build after B12: the swarm comes back
+        s.url = url
         s.handed_over = False
         return url
+
+    async def _open_page(self, session: str, s: _Session, url: str) -> None:
+        """The build page the user watches: a new tab in their own browser; a window of Chroma's own when that
+        browser cannot be reached; headless when CHROMASWARM_HEADED=0."""
+        if s.pw is None:
+            s.pw = await async_playwright().start()
+        if s.browser is None:
+            s.browser = await s.pw.chromium.launch()
+        page = await tabs.user_browser.open_tab() if self.headed else None
+        in_tab = page is not None
+        if page is None and self.headed:
+            if tabs.enabled():
+                s.browser_note = tabs.user_browser.note()
+            if s.window is None or not s.window.is_connected():
+                # A window sized to the page (the viewport + the browser frame): never a cut-off page or a
+                # blank strip beside it.
+                s.window = await s.pw.chromium.launch(
+                    headless=False, args=[f"--window-size={frame.width()},{frame.height() + 100}", "--window-position=0,0"])
+            page = await s.window.new_page(viewport=frame.viewport())
+        elif page is None:
+            page = await s.browser.new_page(viewport=frame.viewport())
+        s.page = page
+
+        def console(m) -> None:
+            if m.type != "error" or _missing_there_too(s, m):
+                return
+            # The user's extensions run in their tabs: their errors, and the hydration warnings they cause by
+            # editing the page, are not the build's. B10 reads those from a clean page (`integrate`).
+            if in_tab and (_extension(str((m.location or {}).get("url", ""))) or "hydrat" in m.text.lower()):
+                return
+            s.console_errors.append(m.text)
+
+        def page_error(e) -> None:
+            if not (in_tab and _extension(str(getattr(e, "stack", "")))):
+                s.console_errors.append(str(e))
+
+        page.on("console", console)
+        page.on("pageerror", page_error)
+        await page.expose_binding("__chromaswarmChoice", lambda _src, value: self._choice(session, value))
+        await page.goto(url)
+        s.overlay = await SwarmOverlay.attach(page, instant=not self.headed, speed=self.speed)
+
+    async def _ensure_page(self, session: str) -> _Session:
+        """The user may close Chroma's tab at any time: open it again before working in it."""
+        s = self._s(session)
+        if s.page and s.url and s.page.is_closed():
+            await self._open_page(session, s, s.url)
+        return s
+
+    def browser_note(self, session: str) -> str:
+        s = self._s(session)
+        note, s.browser_note = s.browser_note, ""
+        return note
+
+    async def _clean_errors(self, s: _Session) -> list[str]:
+        """Console errors of the built page in a browser without any extension."""
+        assert s.browser
+        page = await s.browser.new_page(viewport=frame.viewport())
+        found: list[str] = []
+        page.on("console", lambda m: found.append(m.text) if m.type == "error" and not _missing_there_too(s, m) else None)
+        page.on("pageerror", lambda e: found.append(str(e)))
+        try:
+            await page.goto(s.url, wait_until="load", timeout=45000)
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state("networkidle", timeout=8000)
+        finally:
+            await page.close()
+        return found
 
     async def _choice(self, session: str, value: Any) -> None:
         if self.on_choice and isinstance(value, dict):
@@ -253,6 +358,8 @@ class LocalBuildRuntime:
     async def write_section(self, session: str, written: list[Section], copy: PageCopy,
                             page: str = "", route: str = "/") -> None:
         s = self._s(session)
+        if s.source_snapshot:
+            return  # the original document already contains every source section, without regenerated copy
         section_copy = copy_for(written[-1].structure, [w.structure for w in written[:-1]], copy)
         # Words earlier sections of this page already show: a measured section picks other lines (no repeats).
         earlier = s.content.get(page, {})
@@ -366,7 +473,7 @@ class LocalBuildRuntime:
         appends the returned CSS to app/motion.css."""
         # The PLAN.md effect (Creative) plus every effect read from the reference (Clone).
         wanted = list(dict.fromkeys(e for e in [pick_effect(section.effect or ""), *section.motion] if e))
-        if not self.motion_enabled or not wanted:
+        if self._s(session).source_snapshot or not self.motion_enabled or not wanted:
             return []
         s = self._s(session)
         if s.overlay:
@@ -404,12 +511,18 @@ class LocalBuildRuntime:
         """B10, before the colour pass: the rebuild's wireframe measured and drawn the way the reference was
         sketched at B2; reference sketch | rebuild sketch per screen, and how much of each reference section's
         sketched area the rebuild covers."""
-        from chromaswarm.clone import sketch
-        s = self._s(session)
+        s = await self._ensure_page(session)
         if not (s.page and s.browser):
             return None
+        async with self._reading(s) as view:
+            return await self._sketch_check(view, ref_boxes, ref_comps, out_dir, final)
+
+    async def _sketch_check(self, s: _Session, ref_boxes: dict[str, dict], ref_comps: dict[str, list[dict]],
+                            out_dir: Path, final: bool) -> dict:
+        from chromaswarm.clone import sketch
+        assert s.page and s.browser
         with contextlib.suppress(Exception):
-            await s.page.reload(wait_until="load", timeout=30000)
+            await self._home(s, wait_until="load", timeout=30000)
         await self._at_top(s)
         built, boxes = await self._built_components(s)
         built_raw = {k: [c.model_dump() for c in v] for k, v in built.items()}
@@ -421,10 +534,10 @@ class LocalBuildRuntime:
         built_svg = sketch.draw(boxes, built_raw, built_h, title=f"Khớp sketch {result['score']:g}%")
         (out_dir / "built.svg").write_text(built_svg, encoding="utf-8")
         # What the eye sees too: the wireframe's screenshot against the reference's (B2), cell by cell.
-        built_shot = await s.page.screenshot(full_page=True, type="jpeg", quality=70)
+        built_shot = await s.page.screenshot(full_page=True, type="jpeg", quality=70, scale="css")
         (out_dir / "built.jpg").write_bytes(built_shot)
         ref_shot_path = out_dir / "reference.jpg"
-        ctx = await s.browser.new_context(viewport={"width": 1440, "height": 900})
+        ctx = await s.browser.new_context(viewport=frame.viewport())
         try:
             page = await ctx.new_page()
             result["pairs"] = await sketch.sketch_pairs_built(page, ref_svg, built_svg, max(ref_h, built_h), out_dir,
@@ -436,7 +549,7 @@ class LocalBuildRuntime:
                 built_cells, built_px_h = await sketch.content_cells(work, built_shot)
                 px = sketch.compare_pixels(ref_cells, built_cells, ref_boxes, boxes)
                 result["pixel_score"], result["pixel_sections"], result["missing"] = px["score"], px["sections"], px["missing"]
-                framed = sketch.shot_with_frames(sketch._data_url(built_shot, "image/jpeg"), 1440, built_px_h, px["missing"],
+                framed = sketch.shot_with_frames(sketch._data_url(built_shot, "image/jpeg"), frame.width(), built_px_h, px["missing"],
                                                  f"Giống ảnh chụp {px['score']:g}%")
                 result["shot_pairs"] = await sketch.shot_pairs(page, ref_shot, framed, max(ref_px_h, built_px_h), out_dir,
                                                                "fshot" if final else "shot")
@@ -450,6 +563,8 @@ class LocalBuildRuntime:
         change (same hue, lightness moved) so the accessibility rules keep holding. Returns properties changed."""
         from chromaswarm.developer.measured import readable_variant
         s = self._s(session)
+        if s.source_snapshot:
+            return 0  # the saved original page is not restyled (and loads none of the app's stylesheets)
         changed = 0
         for sid, by_sel in fixes.items():
             scope = (f'[data-swarm-page="{s.ref_page}"] ' if s.ref_page else "") + f'[data-swarm-section="{sid}"]'
@@ -474,24 +589,80 @@ class LocalBuildRuntime:
 
     async def measure_built(self, session: str) -> tuple[dict[str, list[dict]], dict[str, dict]] | None:
         """The rebuild's components per section (section-relative) and section boxes, as Master QA checks them."""
-        s = self._s(session)
+        s = await self._ensure_page(session)
         if not s.page:
             return None
-        with contextlib.suppress(Exception):
-            await s.page.reload(wait_until="load", timeout=30000)
-        await self._at_top(s)
-        built, boxes = await self._built_components(s)
+        if s.source_snapshot:
+            # A saved original page is read exactly the way the original was (same reader, same rules), so its
+            # items are compared like with like; the build's own measure skips what the rebuild's pages hide.
+            read = await analyse_reference(s.url)
+            return read.components, read.boxes
+        async with self._reading(s) as view:
+            assert view.page
+            with contextlib.suppress(Exception):
+                await self._home(view, wait_until="load", timeout=30000)
+            await self._at_top(view)
+            built, boxes = await self._built_components(view)
         return {k: [c.model_dump() for c in v] for k, v in built.items()}, boxes
 
     async def _at_top(self, s: _Session) -> None:
         """Measure from the top, standing still: a reload restores the old scroll, and a smooth-scrolling page
-        would still be moving while its pieces are measured (every place off by the distance travelled)."""
+        would still be moving while its pieces are measured (every place off by the distance travelled). The page
+        is scrolled through once first: a lazy picture never reached is blank in a measurement or photograph."""
+        with contextlib.suppress(Exception):
+            await s.page.evaluate("() => { document.documentElement.style.scrollBehavior = 'auto'; }")
+            await s.page.evaluate(SETTLE_JS)
+        with contextlib.suppress(Exception):  # a picture that never arrives is reported as broken elsewhere
+            await s.page.wait_for_function("() => [...document.images].every(i => i.complete)", timeout=8000)
         with contextlib.suppress(Exception):
             await s.page.evaluate("() => { document.documentElement.style.scrollBehavior = 'auto'; scrollTo({top: 0, behavior: 'instant'}); }")
             await s.page.wait_for_timeout(400)
 
+    @contextlib.asynccontextmanager
+    async def _reading(self, s: _Session) -> AsyncIterator[_Session]:
+        """The session as measurements and photographs read it. A tab of the user's browser may be resized at
+        any time (and has its scroll bar, extensions, their sign-in), so in that case they come from a hidden
+        page at the run's frame, like the reference's reading: both are then measured alike."""
+        if not (s.browser and s.page and s.url and tabs.in_tab(s.page)):
+            yield s
+            return
+        page = await s.browser.new_page(viewport=frame.viewport())
+        try:
+            await page.goto(s.url, wait_until="load", timeout=45000)
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state("networkidle", timeout=8000)
+            view = replace(s, page=page)
+            await self._sections_drawn(view)
+            yield view
+        finally:
+            await page.close()
+
+    async def _home(self, s: _Session, **options: Any) -> None:
+        """The built page, freshly loaded. A click may have taken the tab to another address (a saved original
+        page routes to its own other pages, which the rebuild does not have): then go back, not reload."""
+        assert s.page
+        if s.url and s.page.url.split("#")[0].rstrip("/") != s.url.split("#")[0].rstrip("/"):
+            await s.page.goto(s.url, **options)
+        else:
+            await s.page.reload(**options)
+
+    async def _sections_drawn(self, s: _Session, timeout_ms: int = 12000, page: Page | None = None) -> None:
+        """A saved original page redraws itself with its own scripts: wait until its sections are marked again."""
+        page = page or s.page
+        if s.source_snapshot and page and s.source_sections:
+            with contextlib.suppress(Exception):  # a section that never comes back is reported by what follows
+                await page.wait_for_function(
+                    "(ids) => ids.every(i => document.querySelector(`[data-swarm-section=\"${i}\"]`))",
+                    arg=s.source_sections, timeout=timeout_ms)
+
+    async def _marked(self, page: Page) -> set[str]:
+        """The sections the page shows (their marks)."""
+        return set(await page.evaluate(
+            "() => [...document.querySelectorAll('[data-swarm-section]')].map(e => e.getAttribute('data-swarm-section'))"))
+
     async def _built_components(self, s: _Session) -> tuple[dict[str, list[cmp.Comp]], dict[str, dict]]:
         assert s.page
+        await self._sections_drawn(s)
         raw = await s.page.evaluate(cmp.COMPONENTS_JS, {"boxes": [], "built": True, "limit": 260})
         return {k: cmp.comps(v) for k, v in raw["comps"].items()}, raw["boxes"]
 
@@ -563,7 +734,17 @@ class LocalBuildRuntime:
         return False
 
     async def check_section(self, session: str, section_id: str, spec: DesignSpec) -> SectionCheck:
-        s = self._s(session)
+        s = await self._ensure_page(session)
+        if s.source_snapshot:
+            async with self._reading(s) as view:
+                built, boxes = await self._built_components(view)
+            if section_id not in boxes:
+                return SectionCheck(section=section_id)
+            ref = cmp.comps(s.ref_components.get(section_id, []))
+            score, _ = cmp.section_score(section_id, ref, built.get(section_id, []),
+                                         s.ref_boxes.get(section_id, boxes[section_id]), boxes[section_id])
+            return SectionCheck(section=section_id, match_before=score.score, match_after=score.score,
+                                components=len(built.get(section_id, [])))
         assert s.overlay and s.page
         sel = f'[data-swarm-section="{section_id}"]'
         if not await self._wait_for(s, sel):  # HMR not landed yet: reload once
@@ -639,11 +820,12 @@ class LocalBuildRuntime:
 
     # -------------------------------------------------------------- B10
     async def integrate(self, session: str, planned: list[str]) -> IntegrationReport:
-        s = self._s(session)
+        s = await self._ensure_page(session)
         assert s.page and s.overlay
         s.console_errors.clear()
-        await s.page.reload()
+        await self._home(s)
         await s.page.wait_for_load_state("networkidle")
+        await self._sections_drawn(s)
         present = await s.page.evaluate(
             "() => [...document.querySelectorAll('[data-swarm-section]')].map(e => e.getAttribute('data-swarm-section'))")
         order_ok = [x for x in present if x in planned] == planned
@@ -651,26 +833,87 @@ class LocalBuildRuntime:
         report = await design_pass(s.overlay, sections=planned)
         await s.overlay.clear()
         await s.page.evaluate("() => scrollTo(0, 0)")
-        return IntegrationReport(missing=missing, console_errors=list(s.console_errors), open=report.findings)
+        errors = list(s.console_errors)
+        if tabs.in_tab(s.page):
+            errors = list(dict.fromkeys(errors + await self._clean_errors(s)))
+        return IntegrationReport(missing=missing, console_errors=errors, open=report.findings)
 
     # -------------------------------------------------------------- B11
     async def master_qa(self, session: str, spec: DesignSpec) -> QaReport:
-        s = self._s(session)
+        s = await self._ensure_page(session)
         assert s.page and s.overlay
-        await s.page.reload()
+        await self._home(s)
         await s.page.wait_for_load_state("networkidle")
         await self._wait_for_heal_css(s)
+        await self._sections_drawn(s)
         s.console_errors.clear()
-        report = await run_master_qa(s.page, s.overlay, spec.typography, errors=s.console_errors,
-                                     instant=not self.headed, clone=bool(s.ref_components))
-        return report
+        bench = None
+        if tabs.in_tab(s.page):  # the other widths are tested out of sight: the user's tab keeps its size
+            assert s.browser
+            bench = await s.browser.new_page(viewport=frame.viewport())
+        try:
+            if bench:
+                await bench.goto(s.url, wait_until="load", timeout=45000)
+                with contextlib.suppress(Exception):
+                    await bench.wait_for_load_state("networkidle", timeout=8000)
+                await self._sections_drawn(s, page=bench)
+            report = await run_master_qa(s.page, s.overlay, spec.typography, errors=s.console_errors,
+                                         instant=not self.headed, clone=bool(s.ref_components), bench=bench)
+            if s.source_snapshot:
+                report = await self._against_original(s, spec, report)
+            return report
+        finally:
+            if bench:
+                await bench.close()
+            with contextlib.suppress(Exception):
+                await self._home(s)  # leave the tab on the built page
+
+    async def _hidden_qa(self, s: _Session, url: str, spec: DesignSpec, rebuilt: bool) -> QaReport:
+        """Master QA on a hidden page at the run's frame (the original, or the copy under the same conditions)."""
+        assert s.browser
+        page = await s.browser.new_page(viewport=frame.viewport())
+        errors: list[str] = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" and not _missing_there_too(s, m) else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        try:
+            await open_settled(page, url)
+            if rebuilt:
+                await self._sections_drawn(s, page=page)
+            overlay = await SwarmOverlay.attach(page, instant=True)
+            return await run_master_qa(page, overlay, spec.typography, errors=errors, instant=True,
+                                       clone=bool(s.ref_components))
+        finally:
+            await page.close()
+
+    async def _against_original(self, s: _Session, spec: DesignSpec, report: QaReport) -> QaReport:
+        """A saved original page keeps the original's design: only what the copy adds to the original's own
+        findings counts, and nothing is patched. An original that cannot be audited leaves every finding in."""
+        assert s.overlay
+        original = s.source_baseline
+        try:
+            if not report.passed and original is None:
+                await s.overlay.hud("Master Cursor · đang kiểm tra trang gốc để so sánh…")
+                original = s.source_baseline = await self._hidden_qa(s, s.source_url, spec, rebuilt=False)
+            judged = report.against(original or QaReport(tests=[]))
+            if not judged.passed and original is not None:
+                # What is left is checked once more on a hidden copy, under the original's conditions (the
+                # visible tab has its scroll bar and extensions): it counts when both audits find it.
+                judged = judged.confirmed_by((await self._hidden_qa(s, s.url, spec, rebuilt=True)).against(original))
+        except Exception as e:  # noqa: BLE001
+            log.warning("Master QA of the original %s failed: %s", s.source_url, e)
+            judged = report.against(QaReport(tests=[]))
+        with contextlib.suppress(Exception):
+            await s.overlay.clear()
+            await s.overlay.hud(f"Master Cursor · 100% PASSED — {len(judged.inherited)} điểm là của trang gốc" if judged.passed
+                                else f"Master Cursor · {len(judged.failures)} lỗi do bản dựng")
+        return judged
 
     async def critique(self, session: str, context: str = "") -> Critique | None:
         """Design critic on a clean tab: the build tab carries the swarm overlay, which must not be graded."""
         s = self._s(session)
         if not (s.browser and s.page):
             return None
-        page = await s.browser.new_page(viewport={"width": 1440, "height": 900})
+        page = await s.browser.new_page(viewport=frame.viewport())
         url = (s.base_url or s.page.url).rstrip("/") + (s.route if s.route != "/" else "")
         try:
             # The build tab may still be re-compiling (dev server HMR) and abort the first load: retry once.
@@ -698,7 +941,7 @@ class LocalBuildRuntime:
         if not (s.browser and s.page):
             return None
         url = (s.base_url or s.page.url).rstrip("/") + (s.route if s.route != "/" else "")
-        pages = [await s.browser.new_page(viewport={"width": 1440, "height": 900}) for _ in range(2)]
+        pages = [await s.browser.new_page(viewport=frame.viewport()) for _ in range(2)]
         try:
             snaps = []
             for page, target, name in zip(pages, (reference_url, url), ("original", "clone")):
@@ -729,8 +972,8 @@ class LocalBuildRuntime:
             await page.add_style_tag(content="[data-swarm-section] *, [data-swarm-section] { animation: none !important; "
                                              "transition: none !important; } /* cs-shot */")
         try:
-            clip = {"x": 0, "y": max(0, box["top"]), "width": 1440, "height": max(40, min(box["height"], 2400))}
-            await page.screenshot(path=str(path), full_page=True, clip=clip, type="jpeg", quality=62)
+            clip = {"x": 0, "y": max(0, box["top"]), "width": frame.width(), "height": max(40, min(box["height"], 2400))}
+            await page.screenshot(path=str(path), full_page=True, clip=clip, type="jpeg", quality=62, scale="css")
             return path.name
         except Exception as e:  # noqa: BLE001
             log.info("section shot failed: %s", e)
@@ -744,7 +987,7 @@ class LocalBuildRuntime:
     async def _built_motion(self, s: _Session, url: str, boxes: dict[str, dict]) -> dict[str, list[str]]:
         """Effects the rebuilt page really has, found the same way as on the reference."""
         assert s.browser
-        page = await s.browser.new_page(viewport={"width": 1440, "height": 900})
+        page = await s.browser.new_page(viewport=frame.viewport())
         try:
             await page.goto(url, wait_until="load", timeout=45000)
             with contextlib.suppress(Exception):
@@ -765,11 +1008,11 @@ class LocalBuildRuntime:
 
     async def compare(self, session: str, reference_url: str, sections: list[Section], ref_boxes: dict[str, dict],
                       page: str = "", shots: Path | None = None) -> dict | None:
-        """Master cursor, section by section, in both windows at once: the rebuild (with its overlay) and
-        the reference link (a second window). Every reference component is paired with the rebuilt one;
+        """Master cursor, section by section, in both pages at once: the rebuild (with its overlay) and
+        the reference link (a second tab or window). Every reference component is paired with the rebuilt one;
         the Master visits each pair (red flag where they still differ), both sections are photographed for
         the side-by-side view, measurable differences are tuned into match.css."""
-        s = self._s(session)
+        s = await self._ensure_page(session)
         if not (s.browser and s.page and s.overlay):
             return None
         url = (s.base_url or s.page.url).rstrip("/") + (s.route if s.route != "/" else "")
@@ -777,22 +1020,53 @@ class LocalBuildRuntime:
         wanted = {sec.id: sec.motion for sec in sections}
         if shots:
             shots.mkdir(parents=True, exist_ok=True)
-        ctx = await s.browser.new_context(viewport={"width": 1440, "height": 900})
-        ref = await ctx.new_page()
+        # The reference next to the rebuild: another tab of the user's browser, or a second window. With tabs,
+        # numbers and photos come from hidden pages (`_reading`); the tabs are where the Master is watched.
+        ctx = None
+        ref = await tabs.user_browser.open_tab() if tabs.in_tab(s.page) else None
+        shown = ref is not None
+        if ref is None:
+            ctx = await (s.window or s.browser).new_context(viewport=frame.viewport())
+            ref = await ctx.new_page()
+        ref_read = await s.browser.new_page(viewport=frame.viewport()) if shown else ref
         try:
-            await open_settled(ref, reference_url)
+            await open_settled(ref_read, reference_url)
+            if shown:
+                with contextlib.suppress(Exception):
+                    await open_settled(ref, reference_url)
+                await s.page.bring_to_front()
             ref_ov = None
             with contextlib.suppress(Exception):
                 ref_ov = await SwarmOverlay.attach(ref, instant=not self.headed, speed=self.speed)
                 await ref_ov.master(True)
                 await ref_ov.hud("Trang mẫu (link gốc) · Master Cursor đối chiếu")
             keys = [sid for sid in names if sid in ref_boxes]
-            raw_ref = await cmp.measure_reference(ref, [{"key": k, **ref_boxes[k]} for k in keys])
-            await s.page.reload()
+            asked = [{"key": k, **ref_boxes[k]} for k in keys]
+            raw_ref = await cmp.measure_reference(ref_read, asked)
+            if shown:
+                with contextlib.suppress(Exception):  # marks the pieces the cursor will visit
+                    await cmp.measure_reference(ref, asked)
+            await self._home(s)
             with contextlib.suppress(Exception):
                 await s.page.wait_for_load_state("networkidle", timeout=15000)
             await self._wait_for_heal_css(s)
-            built, boxes = await self._built_components(s)
+            async with self._reading(s) as view:
+                assert view.page
+                await self._at_top(view)
+                if s.source_snapshot:  # measured like the reference, inside the same boxes (see measure_built)
+                    raw_built = await cmp.measure_reference(view.page, asked)
+                    built = {k: cmp.comps(v) for k, v in raw_built["comps"].items()}
+                    boxes = {k: v for k, v in raw_built["boxes"].items() if k in await self._marked(view.page)}
+                else:
+                    built, boxes = await self._built_components(view)
+                photos: dict[str, str | None] = {}
+                if shots:
+                    for sid in keys:
+                        if sid in boxes:
+                            photos[sid] = await self._shot(view.page, boxes[sid], shots / f"{sid}-clone.jpg")
+                if view is not s:
+                    with contextlib.suppress(Exception):  # marks the pieces the cursor will visit
+                        await (cmp.measure_reference(s.page, asked) if s.source_snapshot else self._built_components(s))
             effects = await self._built_motion(s, url, boxes)
             ov = s.overlay
             await ov.master(True)
@@ -808,12 +1082,13 @@ class LocalBuildRuntime:
                                        and e not in ("smooth-scroll", "sticky-blur")]
                 await ov.hud(f"Nghiệm thu 1:1 · {n}/{len(keys)} · {names[sid]} · khớp {res.score:.0f}%")
                 if shots:
-                    res.built_image = await self._shot(s.page, boxes[sid], shots / f"{sid}-clone.jpg")
-                    res.ref_image = await self._shot(ref, raw_ref["boxes"].get(sid, ref_boxes[sid]), shots / f"{sid}-ref.jpg")
+                    res.built_image = photos.get(sid)
+                    res.ref_image = await self._shot(ref_read, raw_ref["boxes"].get(sid, ref_boxes[sid]), shots / f"{sid}-ref.jpg")
                 # Slow and thorough: differing pairs first, then the rest (capped per section).
                 visit = sorted(pairs, key=lambda p: (not p.diffs, p.ref.y))[:12]
                 for p in visit:
-                    b_sel, r_sel = f'[data-cs-comp="{sid}:{p.built.i}"]', f'[data-cs-ref="{sid}:{p.ref.i}"]'
+                    mark = "data-cs-ref" if s.source_snapshot else "data-cs-comp"
+                    b_sel, r_sel = f'[{mark}="{sid}:{p.built.i}"]', f'[data-cs-ref="{sid}:{p.ref.i}"]'
                     moves = [ov.move(Agent.MASTER, b_sel)]
                     if ref_ov:
                         moves.append(ref_ov.move(Agent.MASTER, r_sel))
@@ -826,7 +1101,7 @@ class LocalBuildRuntime:
                                 await ref_ov.flag(r_sel, "mẫu")
                         else:
                             await ov.pulse()
-                rules = cmp.tune_rules(sid, pairs, page)
+                rules = {} if s.source_snapshot else cmp.tune_rules(sid, pairs, page)  # a saved page is not restyled
                 key = f"{page}:{sid}"
                 s.match[key], changed = cmp.merge_rules(s.match.get(key, {}), rules)
                 tuned += changed
@@ -842,12 +1117,16 @@ class LocalBuildRuntime:
             total = cmp.page_score(results)
             return {"total": total, "sections": [r.model_dump() for r in results], "tuned": tuned}
         finally:
-            await ctx.close()
+            if ctx:
+                await ctx.close()
+            else:
+                await ref_read.close()
+                await tabs.user_browser.close_tab(ref)
 
     # -------------------------------------------------------------- B12
     async def handover(self, session: str, options: list[dict]) -> None:
-        """Remove every AI overlay and give the window to the user, with the next-step buttons."""
-        s = self._s(session)
+        """Remove every AI overlay and give the page to the user, with the next-step buttons."""
+        s = await self._ensure_page(session)
         if s.handed_over or not s.page or not s.overlay:
             return
         await s.overlay.clear()
@@ -860,16 +1139,33 @@ class LocalBuildRuntime:
         s = self._sessions.pop(session, None)
         if not s:
             return
-        with contextlib.suppress(Exception):
-            if s.browser:
-                await s.browser.close()
-            if s.pw:
+        if s.page:
+            with contextlib.suppress(Exception):
+                await tabs.user_browser.close_tab(s.page)
+        for browser in (s.window, s.browser):
+            if browser:
+                with contextlib.suppress(Exception):
+                    await browser.close()
+        if s.pw:
+            with contextlib.suppress(Exception):
                 await s.pw.stop()
         await s.server.stop()
 
     async def close_all(self) -> None:
         for sid in list(self._sessions):
             await self.close(sid)
+
+
+def _missing_there_too(s: _Session, message: Any) -> bool:
+    """A saved original page asking for a file the original cannot serve either: not the rebuild's error."""
+    if not s.source_missing:
+        return False
+    where = str((message.location or {}).get("url", ""))
+    return message.text.startswith("Failed to load resource") and urlsplit(where).path in s.source_missing
+
+
+def _extension(where: str) -> bool:
+    return "chrome-extension://" in where or "moz-extension://" in where
 
 
 def _strings(value: Any) -> list[str]:

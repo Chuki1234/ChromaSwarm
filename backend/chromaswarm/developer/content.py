@@ -295,7 +295,7 @@ def build_copy(state: PipelineState) -> PageCopy:
         en = copy_en(state.domain, brand)
         copy = copy.model_copy(update={**en, "lang": lang, "nav_links": nav_links(state, en["nav"])})
     clone = state.clone
-    if state.selected_page == "clone" and clone and clone.owned and clone.content:
+    if state.selected_page == "clone" and clone and clone.content:
         return with_attachment_media(owned_clone_copy(copy, clone.content), state.attachments)
     # No photos of their own: free-license stock photos picked by topic (§1.3, never grey boxes) — Creative only.
     # A Clone never adds pictures the reference did not have: its picture slots stay exact-size skeletons
@@ -305,11 +305,6 @@ def build_copy(state: PipelineState) -> PageCopy:
         copy = copy.model_copy(update={"images": photos})
     if state.page_copy and lang == "vi":  # written (in Vietnamese) by the LLM copywriter and validated there
         copy = apply_written_copy(copy, state.page_copy)
-    if state.selected_page == "clone" and clone and not clone.owned:
-        # Structure clone: the page is a template for the user's own words. The lines a visitor reads
-        # first are clear placeholders (never the reference's text, never a name guessed from the prompt).
-        copy = copy.model_copy(update=CLONE_PLACEHOLDERS if lang == "vi" else CLONE_PLACEHOLDERS_EN)
-        copy = user_clone_content(copy, clone.user_texts, clone.user_images)
     return with_attachment_media(copy, state.attachments)
 
 

@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright
 
+from chromaswarm import frame
 from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
 from pydantic import BaseModel
 
@@ -42,7 +43,8 @@ READER_JS = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
 class CloneAnalysis(BaseModel):
     url: str
     title: str
-    owned: bool
+    owned: bool = False  # deprecated compatibility metadata, never a content gate
+    source_snapshot: dict | None = None
     sections: list[Section]
     pillars: dict[str, str]  # theme, layout, color, margins derived from the reference
     heading_font: str | None = None  # the reference's own font, when a free host serves it (clone/fonts.py)
@@ -159,9 +161,10 @@ INTERACTIVE = {
 }
 
 
-def reading_order(blocks: list[dict], viewport_w: int = 1440) -> tuple[list[dict], list[str]]:
+def reading_order(blocks: list[dict], viewport_w: int | None = None) -> tuple[list[dict], list[str]]:
     """Two-column pages (content + side column): the side column's h1 block is the page's hero, so it
     moves up right after the navigation, absorbing the image that sat beside it."""
+    viewport_w = viewport_w or frame.width()
     notes: list[str] = []
     f = lambda b: b["features"]  # noqa: E731
     hero = next((b for b in blocks if f(b)["h1"]), None)
@@ -315,7 +318,9 @@ def _aligned(sections: list[Section]) -> list[Section]:
     return sections[1:] if sections and sections[0].content.startswith("Thêm vào") else sections
 
 
-async def analyse(url: str, owned: bool, width: int = 1440, height: int = 900) -> CloneAnalysis:
+async def analyse(url: str, owned: bool = False, width: int | None = None, height: int | None = None,
+                  snapshot_dir: Path | None = None) -> CloneAnalysis:
+    width, height = width or frame.width(), height or frame.height()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         try:
@@ -326,7 +331,7 @@ async def analyse(url: str, owned: bool, width: int = 1440, height: int = 900) -
             # Motion is read by its own step afterwards (clone/motion_check.py), on a fresh page.
             with contextlib.suppress(Exception):
                 await page.evaluate(SETTLE_JS)
-            raw = await page.evaluate(READER_JS, owned)
+            raw = await page.evaluate(READER_JS, True)
             with contextlib.suppress(Exception):
                 raw["signals"] = (await page.evaluate(SIGNALS_JS))[:4000]
             with contextlib.suppress(Exception):
@@ -340,12 +345,21 @@ async def analyse(url: str, owned: bool, width: int = 1440, height: int = 900) -
                          for b in raw["blocks"]]
                 found = await measure_reference(page, boxes)
                 raw["components"], raw["component_boxes"] = found["comps"], found["boxes"]
+            snapshot = None
+            if snapshot_dir is not None:
+                from chromaswarm.clone.source import capture_source
+                preview = build_analysis(raw, dna, owned, fonts={})
+                snapshot = await capture_source(page, snapshot_dir, preview.boxes)
         finally:
             await browser.close()
     families = list(dict.fromkeys(f for f in (raw.get("heading_font"), raw.get("body_font")) if f))
     found = await asyncio.gather(*(asyncio.to_thread(resolve_font_cached, f) for f in families))
     # Keyed by the family the page asked for (a licensed one resolves to a free stand-in of another name).
-    return build_analysis(raw, dna, owned, fonts=dict(zip(families, found)))
+    result = build_analysis(raw, dna, owned, fonts=dict(zip(families, found)))
+    result.source_snapshot = snapshot
+    if snapshot:
+        result.sections = [s for s in result.sections if s.id in result.boxes]
+    return result
 
 
 def prepare_blocks(raw: dict) -> tuple[list[dict], list[str]]:
@@ -401,7 +415,7 @@ def build_analysis(raw: dict, dna: StyleDNA, owned: bool, fonts: dict[str, FontS
                  and b.get("top", 0) + b.get("height", 0) > hb.get("top", 0) + hb.get("height", 0)]
         if below:
             hb["overlay"] = True
-    if not owned:  # structure clones are rebuilt from the reference's own layout (owned ones map their copy by kind)
+    if True:  # every Clone keeps the reference's measured layout
         from chromaswarm.agents.planner import Interactive
         from chromaswarm.clone.components import comps as as_comps
         from chromaswarm.clone.layout import usable
@@ -414,7 +428,7 @@ def build_analysis(raw: dict, dna: StyleDNA, owned: bool, fonts: dict[str, FontS
                 sec.content += " — dựng theo đúng bố cục component đo được"
                 sec.interactive = [Interactive(id=a, role=b, behavior=c) for a, b, c in measured_interactive(sec)]
     return CloneAnalysis(url=raw.get("url", ""), title=title[:80], owned=owned, sections=sections, pillars=pillars,
-                         content=page_content(raw, sections) if owned else None, notes=notes, dna=dna,
+                         content=page_content(raw, sections), notes=notes, dna=dna,
                          content_width=content_width, fonts=sources, lang=raw.get("lang"),
                          motion=raw.get("motion") or {}, media_share=float(raw.get("media_share") or 0),
                          boxes=boxes, components=pieces, signals=raw.get("signals", ""),
@@ -464,8 +478,6 @@ def clone_limits(a: CloneAnalysis) -> list[str]:
         limits.append("chuyển động theo kịch bản riêng (" + ", ".join(
             lib for lib in facts["libs"] if lib in ("GSAP", "ScrollTrigger", "Framer", "Locomotive Scroll"))
             + ") được dựng gần đúng bằng CSS")
-    if not a.owned:
-        limits.append("chữ, ảnh và tên thương hiệu là của bạn (để trống chỗ trong file nội dung)")
     return limits
 
 

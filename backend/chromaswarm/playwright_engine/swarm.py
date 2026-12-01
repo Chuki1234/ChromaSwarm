@@ -113,8 +113,9 @@ class SwarmOverlay:
     @classmethod
     async def attach(cls, page: Page, *, instant: bool = False, speed: float = 1.0,
                      on_event: EventSink | None = None) -> SwarmOverlay:
-        """Install for this page and every later navigation of its context."""
-        await page.context.add_init_script(script=OVERLAY_JS)
+        """Install for this page and its later navigations only: in the user's own browser the context holds
+        their tabs too, and those never get the overlay."""
+        await page.add_init_script(script=OVERLAY_JS)
         await page.evaluate(OVERLAY_JS)  # the current document, if already loaded
         await page.evaluate("""() => new Promise(r => document.readyState === 'complete'
                                ? r() : addEventListener('load', () => r(), {once: true}))""")

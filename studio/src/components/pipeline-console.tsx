@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Globe } from "lucide-react";
+import { SketchCard, type SketchResult } from "@/components/sketch-card";
 import { BuildPanel } from "@/components/build-panel";
 import { useAttachments } from "@/components/attachments";
 import { ChatComposer } from "@/components/chat-composer";
@@ -102,13 +103,7 @@ export type PipelineState = {
   handover_closed: boolean;
 };
 
-/** clone/sketch.py: B2 reading coverage (reference | sketch) or B10 sketch match (reference sketch | rebuild sketch). */
-export type SketchResult = {
-  coverage?: number; coverage_before?: number; gaps?: number; remeasured?: number; score?: number;
-  sections?: Record<string, number>; pairs?: string[]; error?: string;
-  pixel_score?: number; shot_pairs?: string[];
-  described?: { x: number; y: number; w: number; h: number; added: number; seen: { kind: string; count: number; note: string } | null }[];
-};
+export type { SketchResult } from "@/components/sketch-card";
 
 /** clone/spec.py: what the rebuild copies / replaces / skips, item by item; the user changes it at B7. */
 export type CloneSpec = {
@@ -744,50 +739,6 @@ function ActivityBlock({ title, stepNo, notes, active, until }: {
         )}
       </div>
     </li>
-  );
-}
-
-const BACKEND_HTTP = BACKEND_WS.replace(/^ws/, "http");
-
-/** Clone sketch step: screen by screen, the reference next to what Chroma read (B2), or the reference's sketch
- * next to the rebuild's (B10). A red frame = a reading gap ("đọc thiếu" / "đã đo lại"). */
-function SketchCard({ stage, result, session }: { stage: "read" | "built"; result: SketchResult; session: string }) {
-  const shot = (name: string) => `${BACKEND_HTTP}/sessions/${encodeURIComponent(session)}/sketch/${name}`;
-  const pairs = [...(result.shot_pairs ?? []), ...(result.pairs ?? [])];
-  const named = (result.described ?? []).filter((d) => d.seen);
-  const low = Object.entries(result.sections ?? {}).sort((a, b) => a[1] - b[1]).slice(0, 3);
-  return (
-    <div className="flex flex-col gap-3 rounded-xl border border-line p-4" data-swarm-section={`sketch-${stage}`}>
-      <div className="flex items-baseline justify-between gap-4">
-        <h3 className="text-sm font-medium">{stage === "read" ? "Sketch: trang mẫu vẽ lại từ những gì Chroma đọc được" : "Sketch bản dựng so với trang mẫu"}</h3>
-        <span className="font-mono text-xs text-accent">
-          {stage === "read" ? `đọc được ${result.coverage}%` : `sketch ${result.score}%` + (result.pixel_score != null ? ` · ảnh ${result.pixel_score}%` : "")}
-        </span>
-      </div>
-      <p className="text-sm text-fg-2">
-        {stage === "read"
-          ? (result.gaps ? `Lần đầu phủ ${result.coverage_before}% trang; ${result.gaps} chỗ đọc thiếu (khung đỏ) được đo lại khi dừng animation, thêm ${result.remeasured} phần.` : "Không thấy chỗ nào đọc thiếu.")
-          : `Wireframe của bản dựng trước khi tô màu: ảnh chụp so với ảnh chụp trang mẫu (khung đỏ = thiếu), rồi sketch so với sketch.${low.length ? " Thấp nhất: " + low.map(([k, v]) => `${k} ${v}%`).join(", ") + "." : ""}`}
-      </p>
-      {named.length > 0 && (
-        <ul className="flex flex-col gap-1 text-xs text-fg-2">
-          {named.map((d, k) => (
-            <li key={k}>Mô hình thị giác ở ({d.x}, {d.y}) {d.w}×{d.h}: {d.seen!.count} × {d.seen!.kind}{d.seen!.note ? ` — ${d.seen!.note}` : ""}</li>
-          ))}
-        </ul>
-      )}
-      <ul className="flex snap-x gap-3 overflow-x-auto pb-2" aria-label="Từng màn hình">
-        {pairs.map((name, k) => (
-          <li key={name} className="shrink-0 snap-start">
-            <a href={shot(name)} target="_blank" rel="noreferrer" className="block rounded-lg border border-line hover:border-line-strong">
-              {/* eslint-disable-next-line @next/next/no-img-element -- backend-served screenshots, not app assets */}
-              <img src={shot(name)} alt={`Màn hình ${k + 1}`} width={580} height={180} loading="lazy" className="h-[180px] w-auto rounded-lg" />
-            </a>
-            <span className="mt-1 block text-xs text-fg-3">Màn hình {k + 1}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 

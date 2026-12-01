@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections import Counter
 from pathlib import Path
 
 from playwright.async_api import Page
@@ -27,6 +28,7 @@ from pydantic import BaseModel
 
 from chromaswarm.engines.color import apca_lc, parse_css_color, wcag_contrast
 from chromaswarm.engines.typography import TypeScale
+from chromaswarm import frame
 from chromaswarm.playwright_engine.swarm import Agent, ColorReading, Rect, SwarmOverlay, contrast_finding
 
 PROBE_JS = Path(__file__).with_name("qa_probe.js").read_text(encoding="utf-8")
@@ -61,6 +63,12 @@ class QaFailure(BaseModel):
     heal: str | None = None  # CSS rule the Developer can apply
     reading: ColorReading | None = None  # contrast pair the Design department can repair
 
+    @property
+    def key(self) -> tuple:
+        """The finding as it is recognised on another load: test, rule, width and the labels quoted in its text
+        (selectors and measured numbers differ between two loads)."""
+        return self.test, self.rule, self.viewport, tuple(re.findall(r"“([^”]*)”", self.detail))
+
 
 class QaTest(BaseModel):
     test: int
@@ -75,6 +83,7 @@ class QaTest(BaseModel):
 
 class QaReport(BaseModel):
     tests: list[QaTest]
+    inherited: list[QaFailure] = []  # Clone of a saved original page: findings the original has too (not counted)
 
     @property
     def passed(self) -> bool:
@@ -86,6 +95,37 @@ class QaReport(BaseModel):
 
     def summary(self) -> str:
         return " · ".join(f"{t.test}. {t.name}: {'PASS' if t.passed else f'{len(t.failures)} lỗi'}" for t in self.tests)
+
+    def against(self, original: QaReport) -> QaReport:
+        """This report of a faithful copy, judged against the original's: a finding the original page has too is
+        not the rebuild's doing. Matched one for one (`QaFailure.key`). Nothing carries a patch: the copy's design
+        is the original's, so it is never restyled."""
+        have = Counter(f.key for f in original.failures)
+        tests, inherited = [], []
+        for t in self.tests:
+            new = []
+            for f in t.failures:
+                if have[f.key] > 0:
+                    have[f.key] -= 1
+                    inherited.append(f)
+                else:
+                    new.append(f.model_copy(update={"heal": None, "reading": None}))
+            tests.append(t.model_copy(update={"failures": new}))
+        return QaReport(tests=tests, inherited=inherited)
+
+    def confirmed_by(self, again: QaReport) -> QaReport:
+        """Only the findings a second audit of the same page also makes: a real defect shows every time, a
+        menu that opened a moment late does not."""
+        have = Counter(f.key for f in again.failures)
+        tests = []
+        for t in self.tests:
+            kept = []
+            for f in t.failures:
+                if have[f.key] > 0:
+                    have[f.key] -= 1
+                    kept.append(f)
+            tests.append(t.model_copy(update={"failures": kept}))
+        return QaReport(tests=tests, inherited=self.inherited)
 
 
 async def _probe(page: Page, fn: str, *args):
@@ -101,6 +141,13 @@ def _sel(selector: str) -> str:
 
 async def test_interactions(page: Page, swarm: SwarmOverlay, errors: list[str], instant: bool) -> QaTest:
     items = await _probe(page, "interactives")
+    home = page.url.split("#")[0]
+    opened: list[Page] = []  # windows a button opens: closed again (they would pile up in the user's browser)
+
+    def popup(window: Page) -> None:
+        opened.append(window)
+
+    page.on("popup", popup)
     fails: list[QaFailure] = []
     pause = 0 if instant else 120
     for n, it in enumerate(items, 1):
@@ -141,8 +188,11 @@ async def test_interactions(page: Page, swarm: SwarmOverlay, errors: list[str], 
                                        detail=f"bấm “{it['label']}” nhưng giao diện không phản hồi"))
             if len(errors) > errors_before:
                 fails.append(QaFailure(test=1, rule="console-error", selector=sel, detail=errors[-1][:160]))
-            if await page.evaluate("() => !!document.querySelector('[role=dialog]') || location.hash.length > 1"):
-                await page.reload()  # restore the baseline for the next element
+            while opened:
+                await opened.pop().close()
+            left = page.url.split("#")[0] != home  # a saved original page routes to its own other pages
+            if left or await page.evaluate("() => !!document.querySelector('[role=dialog]') || location.hash.length > 1"):
+                await (page.goto(home) if left else page.reload())  # restore the baseline for the next element
                 await page.wait_for_load_state("networkidle")
                 await swarm.master(True)
 
@@ -159,6 +209,7 @@ async def test_interactions(page: Page, swarm: SwarmOverlay, errors: list[str], 
         if await _probe(page, "focusSig", sel) == baseline[sel]:
             fails.append(QaFailure(test=1, rule="no-focus-visible", selector=sel, detail="không có viền focus khi dùng bàn phím",
                                    heal=f"{_sel(sel)}:focus-visible {{ outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }}"))
+    page.remove_listener("popup", popup)
     await page.evaluate("() => document.activeElement?.blur()")
     await page.mouse.move(0, 0)  # later tests must measure the resting state, not a hover state
     return QaTest(test=1, name=TEST_NAMES[1], checked=len(items), failures=fails)
@@ -197,7 +248,8 @@ async def test_scroll(page: Page, swarm: SwarmOverlay) -> QaTest:
 
 async def test_breakpoints(page: Page, swarm: SwarmOverlay) -> QaTest:
     fails: list[QaFailure] = []
-    for w, h, label in BREAKPOINTS:
+    points = [(frame.width(), frame.height(), "Desktop"), *BREAKPOINTS[1:]]
+    for w, h, label in points:
         await page.set_viewport_size({"width": w, "height": h})
         await page.wait_for_timeout(250)
         await swarm.hud(f"Master Cursor · Bài 3: {w}px {label}")
@@ -226,7 +278,7 @@ async def test_breakpoints(page: Page, swarm: SwarmOverlay) -> QaTest:
             fails.append(QaFailure(test=3, rule="tap-spacing", selector=g["a"], viewport=w,
                                    detail=f"cách {g['b']} chỉ {g['gap']}px (cần ≥ {MIN_TAP_GAP}px)",
                                    heal=f"{g['a']} {{ margin-inline-end: {MIN_TAP_GAP}px; }}"))
-    await page.set_viewport_size({"width": 1440, "height": 900})
+    await page.set_viewport_size(frame.viewport())
     # one finding per (rule, element): a collision seen at 4 widths is one defect
     unique: dict[tuple[str, str], QaFailure] = {}
     for f in fails:
@@ -387,15 +439,19 @@ def component_failures(comp: dict, page_text: str) -> list[QaFailure]:
 # ------------------------------------------------------------------ runner
 
 async def run_master_qa(page: Page, swarm: SwarmOverlay, scale: TypeScale | None = None, *,
-                        errors: list[str] | None = None, instant: bool = False, clone: bool = False) -> QaReport:
+                        errors: list[str] | None = None, instant: bool = False, clone: bool = False,
+                        bench: Page | None = None) -> QaReport:
+    """`bench`: a hidden page showing the same build, resized for the breakpoint test when `page` is a tab of
+    the user's browser, which is never resized."""
     errors = errors if errors is not None else []
-    await page.set_viewport_size({"width": 1440, "height": 900})
+    if bench is None:
+        await page.set_viewport_size(frame.viewport())
     await page.evaluate("() => scrollTo(0, 0)")
     await swarm.clear()
     await swarm.master(True)
     tests = [await test_interactions(page, swarm, errors, instant),
              await test_scroll(page, swarm),
-             await test_breakpoints(page, swarm),
+             await test_breakpoints(bench or page, swarm),
              await test_design_compliance(page, swarm, scale)]
     if clone:
         tests = [t.model_copy(update={"failures": [f for f in t.failures if f.rule not in CLONE_WAIVED]}) for t in tests]
