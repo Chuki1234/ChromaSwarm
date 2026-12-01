@@ -85,14 +85,16 @@ def no_models():
                 os.environ[k] = v
 
 
-async def read_design(site: dict, work: Path) -> dict:
-    """design.json of a reference: the rule-based Clone pipeline up to the B7 approval (nothing is built)."""
+async def read_design(site: dict, work: Path, build=None) -> tuple[dict, dict | None]:
+    """design.json of a reference: the rule-based Clone pipeline up to the B7 approval. With `build` (a
+    LocalBuildRuntime), the same pipeline goes on and builds the page (Chroma Clone as shipped, no model): the
+    baseline then comes from the very reading the models get as their brief. Returns (design, build info)."""
     from chromaswarm.agents.consultant import RuleBasedConsultant
     from chromaswarm.state_machine.graph import Deps, PipelineRunner
 
     shutil.rmtree(work, ignore_errors=True)
     os.environ["CHROMASWARM_HEADED"] = "0"
-    runner = PipelineRunner(Deps(artifacts_root=work, consultant=RuleBasedConsultant()))
+    runner = PipelineRunner(Deps(artifacts_root=work, consultant=RuleBasedConsultant(), build=build))
     sid = site["name"]
     await runner.start(sid)
     await runner.answer(sid, "clone")
@@ -108,7 +110,15 @@ async def read_design(site: dict, work: Path) -> dict:
     p = snap["pipeline"]
     if p.step.value != "B7" or not (p.clone and p.clone.design):
         raise RuntimeError(f"{site['name']}: reading stopped at {p.step.value}: {snap.get('notice') or ''}")
-    return p.clone.design
+    design = p.clone.design
+    if build is None:
+        return design, None
+    import time
+    t0 = time.monotonic()
+    snap = await runner.answer(sid, {"approve": True})
+    p = snap["pipeline"]
+    return design, {"session": sid, "build_error": p.build_error, "seconds": round(time.monotonic() - t0),
+                    "pipeline_verdict": (p.clone_verdict or {}).get("status"), "pipeline_pct": (p.clone_verdict or {}).get("pct")}
 
 
 async def capture(url: str, out: Path) -> tuple[dict, list[list[int]], int, list[str]]:
@@ -144,25 +154,71 @@ async def capture(url: str, out: Path) -> tuple[dict, list[list[int]], int, list
             await browser.close()
 
 
-async def prepare(site: dict, root: Path = BENCH, refresh: bool = False) -> Ref:
-    """The cached brief, or a fresh reading of the site."""
+def load_baseline(name: str, root: Path = BENCH) -> dict | None:
+    path = ref_dir(name, root) / "baseline.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+async def score_baseline(build, info: dict, ref: Ref, out: Path) -> dict:
+    """Chroma Clone's own page, scored exactly like a model's (bench/harness), in a clean browser (no overlay)."""
+    from playwright.async_api import async_playwright
+
+    from chromaswarm.bench import harness
+
+    s = build._s(info["session"])
+    url = (s.base_url or "").rstrip("/") + (s.route if s.route != "/" else "")
+    result = {"built": False, "seconds": info.get("seconds", 0), "pipeline_verdict": info.get("pipeline_verdict"),
+              "pipeline_pct": info.get("pipeline_pct"), "verdict": "failed"}
+    if info.get("build_error") or not s.base_url:
+        result["error"] = info.get("build_error") or "the build did not start"
+        return result
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        try:
+            page = await browser.new_page(viewport={"width": WIDTH, "height": 900})
+            await page.goto(url, wait_until="load", timeout=60000)
+            scores = await harness.measure(page, ref, out, browser=browser)
+            await harness.side_by_side(ref, out)
+            scores.update(await harness.qa(page))
+        finally:
+            await browser.close()
+    scores["verdict"] = harness.verdict({"pct": scores["conformance"], "passed": scores["conformance_items"][0],
+                                         "total": scores["conformance_items"][1]}, scores["qa_passed"])
+    return {**result, **scores, "built": True}
+
+
+async def prepare(site: dict, root: Path = BENCH, refresh: bool = False, baseline: bool = False) -> Ref:
+    """The cached brief, or a fresh reading of the site (with `baseline`: Chroma Clone's build of it, scored)."""
     if not refresh and (ref := load_ref(site["name"], root)):
         return ref
+    from chromaswarm.build.runtime import LocalBuildRuntime
     from chromaswarm.clone.design_extract import render
 
     out = ref_dir(site["name"], root)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    with no_models():
-        design = await read_design(site, root / "refs" / "_work" / site["name"])
-    snapshot, cells, height, tiles = await capture(site["url"], out)
-    sections = [SectionBrief(id=s["id"], name=s.get("name") or s["id"], structure=s.get("structure") or "",
-                             top=int((s.get("box") or {}).get("top") or 0), height=int((s.get("box") or {}).get("height") or 0))
-                for s in design.get("sections", [])]
-    ref = Ref(name=site["name"], url=site["url"], design=design, design_md=render(design), sections=sections,
-              snapshot=snapshot, cells=cells, page_height=height, tiles=tiles)
-    (out / "ref.json").write_text(ref.model_dump_json(), encoding="utf-8")
-    (out / "DESIGN.md").write_text(ref.design_md, encoding="utf-8")
-    (out / "design.json").write_text(json.dumps(design, ensure_ascii=False, indent=1), encoding="utf-8")
-    shutil.rmtree(root / "refs" / "_work" / site["name"], ignore_errors=True)
+    work = root / "refs" / "_work" / site["name"]
+    build = LocalBuildRuntime(work, headed=False) if baseline else None
+    try:
+        with no_models():
+            design, info = await read_design(site, work, build)
+        snapshot, cells, height, tiles = await capture(site["url"], out)
+        sections = [SectionBrief(id=s["id"], name=s.get("name") or s["id"], structure=s.get("structure") or "",
+                                 top=int((s.get("box") or {}).get("top") or 0), height=int((s.get("box") or {}).get("height") or 0))
+                    for s in design.get("sections", [])]
+        ref = Ref(name=site["name"], url=site["url"], design=design, design_md=render(design), sections=sections,
+                  snapshot=snapshot, cells=cells, page_height=height, tiles=tiles)
+        (out / "ref.json").write_text(ref.model_dump_json(), encoding="utf-8")
+        (out / "DESIGN.md").write_text(ref.design_md, encoding="utf-8")
+        (out / "design.json").write_text(json.dumps(design, ensure_ascii=False, indent=1), encoding="utf-8")
+        if build is not None and info is not None:
+            try:
+                result = await score_baseline(build, info, ref, out / "baseline")
+            except Exception as e:  # noqa: BLE001 — the models' run goes on without this baseline
+                result = {"built": False, "verdict": "failed", "error": f"{type(e).__name__}: {e}"}
+            (out / "baseline.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    finally:
+        if build is not None:
+            await build.close_all()
+        shutil.rmtree(work, ignore_errors=True)  # its Next.js install alone is ~400MB
     return ref

@@ -84,7 +84,12 @@ def test_report_counts_a_page_that_never_ran_as_zero():
     assert report.total(rows[0]) == 0.5 * 80 + 0.3 * 70 + 10 + 10 == 81.0 and report.total(rows[1]) == 0.0
     assert s["total"] == 40.5 and s["total_per_dollar"] == 81.0
     md = report.render(rows, {"run": "t", "sites": ["a"], "runs": 2, "spent": 1.0, "temperature": 0.2, "max_output": 32000})
-    assert "| Điểm tổng (/100) | **40.5** ±" in md and "| Khớp DESIGN.md (%) | **40.0** ± 56.6 |" in md and "no app/page.tsx" in md
+    assert "| Khớp DESIGN.md, vòng tốt nhất | 40.0% ± 56.6 |" in md and "| Điểm tổng cũ (50/30/10/10) | 40.5 ±" in md
+    assert "**ĐẠT (100%)** | **0/2**" in md and "no app/page.tsx" in md
+    # Ranking by the OUTPUT asked for: a SUCCESS beats a higher average that never reaches 100%.
+    win = {**rows[0], "model": "w", "conformance": 60.0, "verdict": "success"}
+    s = report.summarize(rows + [win])
+    assert report.ranking(s) == ["w", "m"] and s["w"]["success"] == 1 and s["m"]["success"] == 0
 
 
 def test_a_page_measured_against_itself_scores_full_likeness(tmp_path):

@@ -1,14 +1,19 @@
-"""Benchmark results: per model, mean ± spread of every score, how often the page ran, cost and time."""
+"""Benchmark results, ranked by the OUTPUT asked for: a 100% clone of the reference's interface.
+
+Per model: how many runs SUCCEED (every DESIGN.md item incl. effects + Master QA), how many are at least CLOSE
+(QA + ≥90%), the DESIGN.md match of the best round, rounds and cost to get there; then how the rounds move the
+match, per-site detail, and — for reference only — the earlier composite score, screenshot likeness, fidelity.
+"""
 
 from __future__ import annotations
 
 import statistics
 from collections import defaultdict
 
-METRICS = (("total", "Điểm tổng", "/100"), ("conformance", "Khớp DESIGN.md", "%"), ("pixel", "Giống ảnh chụp", "%"),
-           ("fidelity", "Độ giống toàn trang (tham khảo)", "/100"))
+LABEL = {"success": "ĐẠT", "close": "GẦN ĐẠT", "failed": "CHƯA ĐẠT"}
 
-# Composite score, fixed on 2026-11-30 before any model result was seen (docs/08_MODEL_BENCHMARK.md).
+# Earlier composite (fixed 2026-11-30 before any result), kept as a reference column only since the OUTPUT
+# requirement became "100% of the interface" (docs/08_MODEL_BENCHMARK.md).
 WEIGHTS = {"conformance": 0.5, "pixel": 0.3, "ran": 0.1, "qa": 0.1}
 
 
@@ -26,26 +31,36 @@ def _mean_sd(values: list[float]) -> tuple[float, float]:
     return statistics.fmean(values), (statistics.stdev(values) if len(values) > 1 else 0.0)
 
 
+def _verdict(r: dict) -> str:
+    return r.get("verdict") if r.get("compiled") and r.get("verdict") in LABEL else "failed"
+
+
 def summarize(rows: list[dict]) -> dict[str, dict]:
-    """Per model. A page that never ran scores 0 on every likeness metric (it delivered nothing)."""
+    """Per model. A page that never ran scores 0 and fails (it delivered nothing)."""
     by: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by[r["model"]].append({**r, "total": total(r)})
     out = {}
     for model, rs in by.items():
         n = len(rs)
+        verdicts = [_verdict(r) for r in rs]
+        wins = [r for r, v in zip(rs, verdicts) if v == "success"]
         s: dict = {"model_id": rs[0].get("model_id"), "runs": n,
+                   "success": len(wins), "close": sum(v in ("success", "close") for v in verdicts),
+                   "success_rate": len(wins) / n, "close_rate": sum(v in ("success", "close") for v in verdicts) / n,
                    "ran": sum(r.get("compiled", False) for r in rs) / n,
                    "repaired": sum(r.get("repaired", False) for r in rs),
                    "qa_passed": sum(bool(r.get("qa_passed")) for r in rs) / n,
                    "sections_complete": sum(r.get("sections_present", 0) == r.get("sections_total", -1)
                                             and r.get("sections_in_order", False) for r in rs) / n,
+                   "rounds_to_success": statistics.fmean(r.get("best_round", 0) for r in wins) if wins else None,
                    "cost": statistics.fmean(r.get("cost", 0.0) for r in rs),
                    "cost_total": sum(r.get("cost", 0.0) for r in rs),
                    "seconds": statistics.fmean(r.get("seconds", 0.0) for r in rs),
                    "tokens_in": statistics.fmean(r.get("tokens_in", 0) for r in rs),
                    "tokens_out": statistics.fmean(r.get("tokens_out", 0) for r in rs)}
-        for key, _, _ in METRICS:
+        s["cost_per_success"] = s["cost_total"] / len(wins) if wins and s["cost_total"] > 0 else None
+        for key in ("total", "conformance", "pixel", "fidelity"):
             s[key], s[f"{key}_sd"] = _mean_sd([float(r.get(key) or 0.0) for r in rs])
         s["conformance_per_dollar"] = s["conformance"] / s["cost"] if s["cost"] > 0 else None
         s["total_per_dollar"] = s["total"] / s["cost"] if s["cost"] > 0 else None
@@ -53,58 +68,92 @@ def summarize(rows: list[dict]) -> dict[str, dict]:
     return out
 
 
+def ranking(summary: dict[str, dict]) -> list[str]:
+    """Best first: most SUCCESS, then most SUCCESS + CLOSE, then the highest DESIGN.md match."""
+    return sorted(summary, key=lambda m: (summary[m]["success_rate"], summary[m]["close_rate"], summary[m]["conformance"]),
+                  reverse=True)
+
+
+def by_round(rows: list[dict], rounds: int) -> dict[str, list[float]]:
+    """Per model: mean DESIGN.md match after round 0..N — the best so far of each run (a run that stopped early,
+    at SUCCESS or on a broken fix, keeps its best)."""
+    out: dict[str, list[list[float]]] = defaultdict(lambda: [[] for _ in range(rounds + 1)])
+    for r in rows:
+        if not r.get("rounds"):
+            continue
+        best = 0.0
+        for k in range(rounds + 1):
+            here = next((x for x in r["rounds"] if x.get("round") == k), None)
+            if here:
+                best = max(best, float(here.get("conformance") or 0.0))
+            out[r["model"]][k].append(best)
+    return {m: [statistics.fmean(v) if v else 0.0 for v in ks] for m, ks in out.items()}
+
+
 def per_site(rows: list[dict]) -> dict[str, dict[str, dict]]:
     table: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
     for r in rows:
-        table[r["site"]][r["model"]].append({**r, "total": total(r)})
-    return {site: {m: {k: statistics.fmean(float(x.get(k) or 0.0) for x in rs) for k, _, _ in METRICS}
+        table[r["site"]][r["model"]].append(r)
+    return {site: {m: {"conformance": statistics.fmean(float(x.get("conformance") or 0.0) for x in rs),
+                       "verdicts": [_verdict(x) for x in rs]}
                    for m, rs in models.items()} for site, models in table.items()}
 
 
 def render(rows: list[dict], meta: dict) -> str:
     summary = summarize(rows)
-    models = list(summary)
-    lines = ["# So sánh model: tự viết code clone trang mẫu", "",
-             f"- Đợt chạy: `{meta.get('run')}` · trang: {', '.join(meta.get('sites', []))} · "
-             f"{meta.get('runs')} lượt / trang / model · tổng chi phí thật: **${meta.get('spent', 0):.2f}**"
+    models = ranking(summary)
+    rounds = int(meta.get("rounds") or 0)
+    pct = lambda x: f"{x * 100:.0f}%"  # noqa: E731
+    lines = ["# So sánh model: clone trang đề bài tới 100% giao diện", "",
+             "**Yêu cầu OUTPUT:** bản clone phải giống 100% giao diện của trang đề bài. **ĐẠT** = khớp mọi mục DESIGN.md "
+             "của trang đề bài (section, chiều cao, đệm, từng component: vị trí, kích thước, kiểu chữ, màu, nền, bo góc; "
+             "hiệu ứng được đo thật trên trang) **và** qua Master QA (bản Clone). **GẦN ĐẠT** = qua QA và khớp ≥90%. "
+             "Chữ và ảnh của trang người khác không tính (không được chép).", "",
+             f"- Đợt chạy: `{meta.get('run')}` · trang: {', '.join(meta.get('sites', []))} · {meta.get('runs')} lượt / trang / model · "
+             f"tối đa {rounds} vòng sửa (dừng sớm khi ĐẠT) · chi phí thật: **${meta.get('spent', 0):.2f}**"
              + (" · **dừng sớm vì chạm trần chi phí**" if meta.get("stopped") else ""),
-             "- Cùng đề cho mọi model: ảnh chụp trang mẫu (1440px, cắt ô) + DESIGN.md đo ngược từ trang mẫu. "
-             f"temperature {meta.get('temperature')}, reasoning tắt nếu model cho phép, tối đa {meta.get('max_output')} token ra, "
-             "một lần sửa khi trang không chạy.",
-             "- Chấm bằng code có sẵn của dự án (không model nào chấm). Trang không chạy được tính 0 điểm ở các chỉ số giống.",
-             "- **Điểm tổng** (trọng số chốt trước khi có kết quả): 50% Khớp DESIGN.md + 30% Giống ảnh chụp "
-             "+ 10% Chạy được + 10% Qua Master QA. Độ giống toàn trang chỉ để tham khảo (khối xám đúng chiều cao đã đạt điểm cao).",
-             "", "## Tổng hợp", "",
-             "| Chỉ số | " + " | ".join(f"`{m}`" for m in models) + " |",
-             "|---|" + "---:|" * len(models)]
-    for key, label, unit in METRICS:
-        lines.append(f"| {label} ({unit}) | " + " | ".join(
-            f"**{summary[m][key]:.1f}** ± {summary[m][key + '_sd']:.1f}" for m in models) + " |")
-    lines += [
-        "| Trang chạy được | " + " | ".join(f"{summary[m]['ran'] * 100:.0f}%" for m in models) + " |",
-        "| Cần một lần sửa | " + " | ".join(f"{summary[m]['repaired']}/{summary[m]['runs']}" for m in models) + " |",
-        "| Đủ section, đúng thứ tự | " + " | ".join(f"{summary[m]['sections_complete'] * 100:.0f}%" for m in models) + " |",
-        "| Qua Master QA (Clone) | " + " | ".join(f"{summary[m]['qa_passed'] * 100:.0f}%" for m in models) + " |",
-        "| Chi phí / lượt | " + " | ".join(f"${summary[m]['cost']:.3f}" for m in models) + " |",
-        "| Thời gian / lượt | " + " | ".join(f"{summary[m]['seconds']:.0f}s" for m in models) + " |",
-        "| Token vào / ra | " + " | ".join(f"{summary[m]['tokens_in'] / 1000:.0f}k / {summary[m]['tokens_out'] / 1000:.1f}k"
-                                          for m in models) + " |",
-        "| Điểm tổng trên mỗi $ | " + " | ".join(
-            f"{summary[m]['total_per_dollar']:.0f}" if summary[m]["total_per_dollar"] else "—" for m in models) + " |",
-        "", "## Theo từng trang (trung bình các lượt)", "",
-        "| Trang | Model | Điểm tổng | Khớp DESIGN.md | Giống ảnh | Độ giống (tham khảo) |", "|---|---|---:|---:|---:|---:|"]
+             "- Vòng 0: ảnh chụp + DESIGN.md → model viết trang (một lần sửa nếu không chạy). Vòng 1+: model nhận các mục "
+             "còn lệch và lỗi QA, sửa code, trang được chấm lại. Mỗi lượt tính theo vòng tốt nhất.",
+             f"- Cùng đề và thiết lập cho mọi model (temperature {meta.get('temperature')}, reasoning tắt nếu được, "
+             f"tối đa {meta.get('max_output')} token ra). Chấm bằng code của dự án, không model nào chấm."
+             + (" `chroma-clone` = pipeline Clone hiện tại (luật, không model) dựng từ cùng bản đọc." if meta.get("baseline") else ""),
+             "", "## Xếp hạng", ""]
+    lines += [f"{i}. `{m}` — ĐẠT {summary[m]['success']}/{summary[m]['runs']}, ĐẠT + GẦN ĐẠT {summary[m]['close']}/{summary[m]['runs']}, "
+              f"khớp {summary[m]['conformance']:.1f}%" for i, m in enumerate(models, 1)]
+    lines += ["", "## Tổng hợp", "", "| Chỉ số | " + " | ".join(f"`{m}`" for m in models) + " |", "|---|" + "---:|" * len(models)]
+    row = lambda label, fn: lines.append(f"| {label} | " + " | ".join(fn(summary[m]) for m in models) + " |")  # noqa: E731
+    row("**ĐẠT (100%)**", lambda s: f"**{s['success']}/{s['runs']}** ({pct(s['success_rate'])})")
+    row("ĐẠT + GẦN ĐẠT (≥90%)", lambda s: f"{s['close']}/{s['runs']} ({pct(s['close_rate'])})")
+    row("Khớp DESIGN.md, vòng tốt nhất", lambda s: f"{s['conformance']:.1f}% ± {s['conformance_sd']:.1f}")
+    row("Qua Master QA", lambda s: pct(s["qa_passed"]))
+    row("Trang chạy được", lambda s: pct(s["ran"]))
+    row("Vòng sửa tới khi ĐẠT (TB)", lambda s: f"{s['rounds_to_success']:.1f}" if s["rounds_to_success"] is not None else "—")
+    row("Chi phí / lượt", lambda s: f"${s['cost']:.3f}")
+    row("Chi phí / lượt ĐẠT", lambda s: f"${s['cost_per_success']:.2f}" if s["cost_per_success"] else "—")
+    row("Thời gian / lượt", lambda s: f"{s['seconds']:.0f}s")
+    row("Token vào / ra (TB)", lambda s: f"{s['tokens_in'] / 1000:.0f}k / {s['tokens_out'] / 1000:.1f}k")
+    progress = by_round(rows, rounds)
+    if rounds and progress:
+        lines += ["", "## Khớp DESIGN.md theo vòng (tốt nhất tới vòng đó, trung bình các lượt)", "",
+                  "| Model | " + " | ".join(f"Vòng {k}" for k in range(rounds + 1)) + " |", "|---|" + "---:|" * (rounds + 1)]
+        lines += [f"| `{m}` | " + " | ".join(f"{v:.1f}%" for v in progress[m]) + " |" for m in models if m in progress]
+    lines += ["", "## Theo từng trang", "", "| Trang | Model | Kết quả các lượt | Khớp DESIGN.md (TB) |", "|---|---|---|---:|"]
     for site, ms in per_site(rows).items():
-        for m, v in ms.items():
-            lines.append(f"| {site} | `{m}` | **{v['total']:.1f}** | {v['conformance']:.1f}% | {v['pixel']:.1f}% | {v['fidelity']:.1f} |")
+        for m in models:
+            if m in ms:
+                lines.append(f"| {site} | `{m}` | {', '.join(LABEL[v] for v in ms[m]['verdicts'])} | {ms[m]['conformance']:.1f}% |")
+    lines += ["", "## Tham khảo (không dùng để xếp hạng)", "", "| Chỉ số | " + " | ".join(f"`{m}`" for m in models) + " |",
+              "|---|" + "---:|" * len(models)]
+    row("Điểm tổng cũ (50/30/10/10)", lambda s: f"{s['total']:.1f} ± {s['total_sd']:.1f}")
+    row("Giống ảnh chụp", lambda s: f"{s['pixel']:.1f}%")
+    row("Độ giống toàn trang (fidelity)", lambda s: f"{s['fidelity']:.1f}")
     fails = [r for r in rows if not r.get("compiled")]
     if fails:
         lines += ["", "## Lượt không chạy được", ""]
-        lines += [f"- {r['site']} · `{r['model']}` #{r['run']}: {(r.get('error') or '').splitlines()[0][:200] if r.get('error') else '—'}"
-                  for r in fails]
+        lines += [f"- {r['site']} · `{r['model']}` #{r['run']}: {(r.get('error') or '—').splitlines()[0][:200]}" for r in fails]
     lines += ["", "## Giới hạn", "",
-              "- Đề có DESIGN.md với số đo cụ thể: bài đo xem model biến đề thiết kế thành code đúng tới đâu, "
-              "không chỉ nhìn ảnh rồi đoán.",
-              "- Bộ chấm là code của chính dự án, chưa được kiểm chứng độc lập; ảnh so sánh cạnh nhau nằm trong từng thư mục lượt chạy.",
-              "- Ít trang × ít lượt chỉ là đợt thử; muốn kết luận cần chạy đủ bộ (10 trang × 3 lượt).",
+              "- Đề có DESIGN.md với số đo cụ thể: bài đo xem model biến đề thiết kế thành code đúng tới đâu.",
+              "- Bộ chấm là code của chính dự án, chưa được kiểm chứng độc lập; ảnh so sánh nằm trong thư mục từng vòng.",
+              "- Trang đề bài là trang thật: đề được đọc một lần và cache để mọi model thấy cùng một bản.",
               "- Chữ và ảnh của trang mẫu không được chép (chữ mẫu cùng độ dài, ảnh giữ chỗ), nên không chấm nội dung."]
     return "\n".join(lines) + "\n"

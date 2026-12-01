@@ -153,20 +153,66 @@ async def load(page, dev: NextDev, since: int) -> tuple[bool, str]:
     return True, ""
 
 
-async def measure(page, ref: Ref, out: Path) -> dict:
-    """Every score of one rendered page (the page is open at the app's URL)."""
+async def built_effects(browser, url: str, boxes: dict[str, dict]) -> dict[str, list[str]]:
+    """Effects the page really has, per section, found the way the reference's were (and the way the Clone build
+    checks its own rebuild, runtime._built_motion): a fresh tab, the probes run before the settle scroll."""
+    from chromaswarm.clone import motion as motion_probe
+    from chromaswarm.clone.motion_check import build_report
+    from chromaswarm.playwright_engine.style_dna_scraper import SETTLE_JS
+
+    page = await browser.new_page(viewport={"width": WIDTH, "height": 900})
+    try:
+        await page.goto(url, wait_until="load", timeout=60000)
+        with contextlib.suppress(Exception):
+            await page.wait_for_load_state("networkidle", timeout=8000)
+        parallax: list[dict] = []
+        with contextlib.suppress(Exception):
+            await page.evaluate(motion_probe.PRE_JS)
+            parallax = await page.evaluate(motion_probe.PARALLAX_JS)
+        with contextlib.suppress(Exception):
+            await page.evaluate(SETTLE_JS)
+        post = await motion_probe.probe(page)
+        return build_report(boxes, [], post, parallax, 0, header=None).per_section
+    except Exception:  # noqa: BLE001 — no effect found is the conservative answer
+        return {}
+    finally:
+        await page.close()
+
+
+def missing_effects(design: dict, present: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Per section: the effects DESIGN.md lists (and the build knows how to make) that the page does not have."""
+    from chromaswarm.clone.conformance import BUILT_EFFECTS
+    return {s["id"]: [e["effect"] for e in s.get("effects", []) if e.get("effect") in BUILT_EFFECTS
+                      and e["effect"] not in present.get(s["id"], [])]
+            for s in design.get("sections", [])}
+
+
+def verdict(conf: dict, qa_passed: bool) -> str:
+    """The Clone verdict (clone/verdict.judge): every DESIGN.md item + Master QA = success; QA + ≥90% = close."""
+    if conf.get("total") and conf.get("passed") == conf.get("total") and qa_passed:
+        return "success"
+    if qa_passed and float(conf.get("pct") or 0) >= 90:
+        return "close"
+    return "failed"
+
+
+async def measure(page, ref: Ref, out: Path, browser=None) -> dict:
+    """Every score of one rendered page (the page is open at the app's URL). With `browser`, the page's effects
+    are checked too (DESIGN.md effect items fail when missing); without it they are not measured."""
     from chromaswarm.clone.components import COMPONENTS_JS
     from chromaswarm.clone.conformance import check
     from chromaswarm.clone.fidelity import Snapshot, score, snapshot_page
     from chromaswarm.clone.sketch import compare_pixels, content_cells
     from chromaswarm.playwright_engine.style_dna_scraper import open_settled
 
-    await open_settled(page, page.url)
+    url = page.url
+    await open_settled(page, url)
     await page.evaluate("() => { document.documentElement.style.scrollBehavior = 'auto'; scrollTo({top: 0, behavior: 'instant'}); }")
     await page.wait_for_timeout(400)
     raw = await page.evaluate(COMPONENTS_JS, {"boxes": [], "built": True, "limit": 260})
     built, boxes = raw["comps"], raw["boxes"]
-    conf = check(ref.design, built, boxes)
+    missing = missing_effects(ref.design, await built_effects(browser, url, boxes)) if browser is not None else {}
+    conf = check(ref.design, built, boxes, missing)
     fid = score(Snapshot.model_validate(ref.snapshot), await snapshot_page(page))
     await page.screenshot(path=str(out / "clone.png"), full_page=True)
     shot = await page.screenshot(full_page=True, type="jpeg", quality=80)
@@ -178,11 +224,20 @@ async def measure(page, ref: Ref, out: Path) -> dict:
     in_order = [i for i in order if i in ids] == present
     return {
         "conformance": conf["pct"], "conformance_items": [conf["passed"], conf["total"]],
-        "conformance_sections": [{"id": s["id"], "passed": s["passed"], "total": s["total"], "failed": s["failed"][:8]}
+        "conformance_sections": [{"id": s["id"], "passed": s["passed"], "total": s["total"], "failed": s["failed"][:40]}
                                  for s in conf["sections"]],
         "fidelity": fid.total, "fidelity_parts": fid.parts, "fidelity_notes": fid.notes,
         "pixel": pixel["score"], "sections_present": len(present), "sections_total": len(ids), "sections_in_order": in_order,
+        "effects_missing": sum(len(v) for v in missing.values()), "effects_checked": browser is not None,
     }
+
+
+def failed_items(scores: dict, limit: int = 160) -> list[str]:
+    """What still differs from DESIGN.md, in words, section by section (for the next repair round)."""
+    out = []
+    for s in scores.get("conformance_sections", []):
+        out += [f"[{s['id']}] {item}" for item in s.get("failed", [])]
+    return out[:limit]
 
 
 async def qa(page) -> dict:
@@ -192,7 +247,8 @@ async def qa(page) -> dict:
 
     swarm = await SwarmOverlay.attach(page, instant=True)
     report = await run_master_qa(page, swarm, instant=True, clone=True)
-    return {"qa_passed": report.passed, "qa_failures": len(report.failures), "qa_summary": report.summary()}
+    details = [f"{f'[{f.viewport}px] ' if f.viewport else ''}{f.rule}: {f.detail} ({f.selector})" for f in report.failures][:30]
+    return {"qa_passed": report.passed, "qa_failures": len(report.failures), "qa_summary": report.summary(), "qa_details": details}
 
 
 async def side_by_side(ref: Ref, out: Path) -> None:

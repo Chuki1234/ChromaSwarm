@@ -28,8 +28,19 @@ TEMPERATURE = 0.2
 TIMEOUT = 600.0
 
 SYSTEM = """You are a senior frontend engineer. Rebuild the reference web page shown in the screenshots as a
-Next.js 16 App Router page, as faithfully as you can at 1440px wide: the same sections in the same order, the same
-layout, sizes, spacing, colours, typography, radii and visual weight.
+Next.js 16 App Router page. The goal is a 100% faithful clone of its interface at 1440px wide: the same sections in
+the same order, the same layout, sizes, spacing, colours, typography, radii, visual weight and effects.
+
+How the result is judged (every item is checked by measuring your page in a browser; all must pass):
+- Every section of the brief exists, in order; its height within ±10% (at least ±48px); its top / bottom padding
+  within ±16px.
+- Every component DESIGN.md lists for a section exists (heading, text, link, button, image, input, card), paired by
+  kind and place, at its x / y (±24px or ±3% / ±8%), width (±16px or ±15%) and, except text, height (±12px or ±25%);
+  text size ±1px and the same weight step; text colour, button / card fill near-equal; radius ±2px.
+- Every effect DESIGN.md lists for a section is really on the page (hover lift / zoom, reveal on scroll, stagger,
+  parallax, marquee, sticky blurred header, underline links…), built with CSS / React only.
+- Master QA passes: text contrast (WCAG), no horizontal scroll and no overlapping pieces at 1440 / 1024 / 768 /
+  375px, tap targets ≥48px (and ≥8px apart) on phones, a visible focus style, no console errors.
 
 You receive: the full-page screenshot of the reference at 1440px (in tiles, top to bottom) and its DESIGN.md
 (every number in it was measured on the reference: colour / type tokens, spacing, components, and each section
@@ -77,6 +88,19 @@ def brief(ref: Ref) -> str:
 def images(ref: Ref, root: Path | None = None) -> list[str]:
     folder = ref_dir(ref.name) if root is None else ref_dir(ref.name, root)
     return ["data:image/jpeg;base64," + base64.b64encode((folder / t).read_bytes()).decode() for t in ref.tiles]
+
+
+def improve_prompt(ref: Ref, files: dict[str, str], failed: list[str], qa: list[str], round_no: int) -> str:
+    """A repair round towards 100%: the brief (text), what the measurement found different, the QA failures and
+    the current code. No screenshots again: every differing item already states its target numbers."""
+    code = "\n\n".join(f"```{'tsx' if p.endswith('tsx') else 'css'} {p}\n{c}\n```" for p, c in files.items())
+    diffs = "\n".join(f"- {x}" for x in failed) or "- (none)"
+    checks = "\n".join(f"- {x}" for x in qa) or "- (none)"
+    return (f"Repair round {round_no}. Your page was measured against the reference. Fix every item below so the "
+            "clone matches the reference 100%, without breaking what already matches. Return both files again, complete, "
+            "in the same format (```tsx app/page.tsx``` and ```css app/bench.css```).\n\n"
+            f"## Items that differ from DESIGN.md (reference value → your value)\n{diffs}\n\n"
+            f"## Master QA failures\n{checks}\n\n## Your files\n{code}\n\n{brief(ref)}")
 
 
 def repair_prompt(files: dict[str, str], error: str) -> str:
@@ -178,4 +202,10 @@ def generate(chat, ref: Ref, max_tokens: int, root: Path | None = None) -> Gener
 
 def repair(chat, files: dict[str, str], error: str, max_tokens: int) -> Generation:
     out, seconds = _turn(chat, repair_prompt(files, error), None, max_tokens)
+    return _generation(out, seconds)
+
+
+def improve(chat, ref: Ref, files: dict[str, str], failed: list[str], qa: list[str], round_no: int,
+            max_tokens: int) -> Generation:
+    out, seconds = _turn(chat, improve_prompt(ref, files, failed, qa, round_no), None, max_tokens)
     return _generation(out, seconds)
