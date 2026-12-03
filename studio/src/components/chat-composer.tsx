@@ -33,8 +33,10 @@ export function ChatComposer({ value, onChange, onSubmit, disabled, busy, placeh
   const [grew, setGrew] = useState(false);
   // Stays open while there is text (no flicker at the wrap point); a new line always opens it.
   const expanded = !!value && (grew || value.includes("\n"));
+  // While the attachments are not ready nothing can be sent, so the field and the send button lock together.
+  const locked = disabled || busy || !!attachments?.disabled;
   // A web search needs words; files alone go through the normal chat.
-  const ready = !disabled && !busy && (!!value.trim() || (allowAttachmentOnly && !searching && !!attachments?.pending));
+  const ready = !locked && (!!value.trim() || (allowAttachmentOnly && !searching && !!attachments?.pending));
   const canAttach = attachments && !attachments.disabled && !attachments.busy;
   useLayoutEffect(() => {
     const field = ref.current;
@@ -59,7 +61,7 @@ export function ChatComposer({ value, onChange, onSubmit, disabled, busy, placeh
         {attachments && <div className={cn("col-start-1 flex", row)}><ComposerMenu tools={attachments} search={search} /></div>}
         {search?.on && <div className={cn("col-start-2 flex", row)}><WebSearchPill search={search} disabled={disabled || busy} /></div>}
         <Label htmlFor={id} className="sr-only">{label}</Label>
-        <Textarea id={id} ref={ref} rows={1} value={value} disabled={disabled || busy || attachments?.disabled}
+        <Textarea id={id} ref={ref} rows={1} value={value} disabled={locked}
           inputMode={inputMode} autoCapitalize={inputMode === "url" ? "none" : "sentences"} autoCorrect={inputMode === "url" ? "off" : undefined}
           placeholder={searching ? "Tìm kiếm trên mạng…" : placeholder}
           onChange={(e) => {

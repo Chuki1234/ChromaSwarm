@@ -82,6 +82,8 @@ async def lifespan(_: FastAPI):
     if build:
         await build.close_all()  # never leave `next dev` processes behind
     await user_browser.close()  # let go of the user's browser
+    with contextlib.suppress(Exception):  # Clone states still on their way to Supabase get a chance to arrive
+        await asyncio.wait_for(asyncio.gather(history.flush(), saver.flush_all() if saver else asyncio.sleep(0)), 45)
     await runner.close()
 
 
@@ -130,8 +132,8 @@ DEPS = Deps(consultant=consultant, scrape=scrape_url, build=build, copywriter=bu
 # Clone session up exactly where it stopped, Creative threads stay in memory. Without Supabase settings every
 # session is saved to SQLite (state_db).
 history = CloneHistory()
-runner = (PipelineRunner(DEPS, checkpointer=SupabaseCloneSaver(serde=SERDE, store=history)) if history.enabled
-          else PipelineRunner(DEPS, db_path=state_db()))
+saver = SupabaseCloneSaver(serde=SERDE, store=history) if history.enabled else None
+runner = PipelineRunner(DEPS, checkpointer=saver) if saver else PipelineRunner(DEPS, db_path=state_db())
 
 
 def to_message(snap: dict) -> dict:
@@ -493,6 +495,8 @@ def attachment_file(session_id: str, attachment_id: str, request: Request):
 
 
 LOCKS: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+# One connection at a time opens a session (apart from LOCKS, which a running build holds for minutes).
+OPENING: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 async def broadcast(session_id: str, message: dict) -> None:
@@ -773,8 +777,11 @@ async def session_ws(ws: WebSocket, session_id: str) -> None:
     await ws.accept()
     CLIENTS[session_id].add(ws)
     try:
-        await restore_clone(session_id)
-        snap = await runner.start(session_id)  # inside: the tab may close at once
+        # A second socket for the same new session (React's dev double mount, a quick reload) waits here: read
+        # while the first is still starting it, the state has no question and nothing would ever update it.
+        async with OPENING[session_id]:
+            await restore_clone(session_id)
+            snap = await runner.start(session_id)  # inside: the tab may close at once
         for line in CHATS[session_id]:  # a reopened tab or a restarted backend: the conversation so far
             await ws.send_json({"type": "chat", "role": line["role"], "text": line["text"], "replay": True})
         await ws.send_json(to_message(snap))

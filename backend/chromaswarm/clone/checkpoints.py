@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import zlib
 from typing import Any
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -26,6 +27,7 @@ from chromaswarm.clone.history import CloneHistory
 
 log = logging.getLogger(__name__)
 TABLE = "clone_graph_checkpoints"
+ZLIB = "+zlib"  # serde_type suffix of a compressed row
 
 
 def _mode_of(value: Any) -> str | None:
@@ -73,6 +75,8 @@ class SupabaseCloneSaver(InMemorySaver):
         return kind, data, step
 
     def restore_thread(self, thread_id: str, kind: str, data: bytes) -> None:
+        if kind.endswith(ZLIB):  # rows written before compression have no suffix
+            kind, data = kind[: -len(ZLIB)], zlib.decompress(data)
         payload = self.serde.loads_typed((kind, data))
         for ns, (cid, saved, metadata, parent) in payload["storage"].items():
             self.storage[thread_id][ns][cid] = (tuple(saved), tuple(metadata), parent)
@@ -90,6 +94,7 @@ class SupabaseCloneSaver(InMemorySaver):
             if snap is None:
                 return
             kind, data, step = snap
+            kind, data = kind + ZLIB, zlib.compress(data, 6)  # a fraction of the bytes for a slow uplink
             # The session row must exist first (foreign key); never overwrite a real one.
             await self.store._post("clone_sessions", {"id": thread_id, "state": {}}, "resolution=ignore-duplicates,return=minimal",
                                    "?on_conflict=id")
