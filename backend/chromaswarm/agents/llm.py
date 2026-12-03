@@ -40,6 +40,48 @@ class LLMError(RuntimeError):
     pass
 
 
+# ------------------------------------------------------------------ provider health
+# A 402 (credit used up) or 401 (bad key) fails every later call too: after the first one no
+# model is called for a while, every role falls back to the rules at once (no slow retries per
+# section), and the Studio says so (`provider_down()` -> main.to_message), so a page built by the
+# rules is never taken for one written by the AI. Retried after DOWN_SECONDS (the user may top up).
+DOWN_SECONDS = 600.0
+_DOWN: dict[str, tuple[float, str]] = {}  # base url -> (since, reason in Vietnamese)
+
+
+def fatal_reason(error: Exception) -> str | None:
+    """Vietnamese reason for errors that will not go away on retry, else None."""
+    code = getattr(error, "status_code", None)
+    if code is None and (m := re.search(r"\b(401|402|403)\b", str(error)[:200])):
+        code = int(m.group(1))
+    if code == 402:
+        return "Tài khoản AI hết hạn mức (lỗi 402). Nạp thêm tiền hoặc đổi key trong backend/.env."
+    if code in (401, 403):
+        return f"Key AI không hợp lệ hoặc bị từ chối (lỗi {code}). Kiểm tra CHROMASWARM_LLM_API_KEY trong backend/.env."
+    return None
+
+
+def mark_down(base_url: str | None, reason: str, now: float | None = None) -> None:
+    import time
+    _DOWN[base_url or ""] = (time.monotonic() if now is None else now, reason)
+
+
+def provider_down(base_url: str | None = None, now: float | None = None) -> str | None:
+    """Why the AI is paused (any provider when `base_url` is None), or None when it works."""
+    import time
+    t = time.monotonic() if now is None else now
+    for url, (since, reason) in list(_DOWN.items()):
+        if t - since >= DOWN_SECONDS:
+            del _DOWN[url]
+        elif base_url is None or url == (base_url or ""):
+            return reason
+    return None
+
+
+def reset_provider_health() -> None:
+    _DOWN.clear()
+
+
 def is_openrouter(base_url: str | None) -> bool:
     return bool(base_url) and "openrouter.ai" in base_url
 
@@ -190,6 +232,8 @@ class OpenAICompatChat:
 
     def complete_json(self, system: str, user: str, images: list[str] | None = None,
                       max_tokens: int = 1500) -> dict[str, Any]:
+        if reason := provider_down(self._cfg.base_url):
+            raise LLMError(reason)  # no network call: the same error would come back
         messages = self._messages(system, user, images)
         resp = None
         for attempt in (1, 2):
@@ -204,6 +248,9 @@ class OpenAICompatChat:
                 if attempt == 1 and self._json_mode and _mentions_json_mode(e):
                     self._json_mode = False  # this model has no JSON mode: ask in the prompt instead
                     continue
+                if reason := fatal_reason(e):
+                    mark_down(self._cfg.base_url, reason)
+                    raise LLMError(reason) from e
                 raise LLMError(f"{type(e).__name__}: {e}") from e
         if resp is None or not resp.choices:
             raise LLMError("empty response")
@@ -217,12 +264,17 @@ class OpenAICompatChat:
                  extra_body: dict[str, Any] | None = None, max_tokens: int = 900,
                  temperature: float = 0.2) -> Completion:
         """One turn of plain output (optionally with images), with its annotations and token usage."""
+        if reason := provider_down(self._cfg.base_url):
+            raise LLMError(reason)
         body = {**(self._extra_body() or {}), **(extra_body or {})}
         try:
             resp = self._client.chat.completions.create(
                 model=self.model, messages=self._messages(system, user, images), temperature=temperature,
                 max_tokens=max_tokens, extra_body=body or None)
         except Exception as e:
+            if reason := fatal_reason(e):
+                mark_down(self._cfg.base_url, reason)
+                raise LLMError(reason) from e
             raise LLMError(f"{type(e).__name__}: {e}") from e
         if not resp.choices:
             raise LLMError("empty response")

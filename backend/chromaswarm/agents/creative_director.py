@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from chromaswarm.agents.knowledge import context, manifest
+from chromaswarm.agents.layout_library import rules_for
 from chromaswarm.agents.llm import JSONChat, LLMConfig, OpenAICompatChat
 from chromaswarm.agents.planner import Section, base_page_sections
 from chromaswarm.engines.presets import Layout, Surface
@@ -57,7 +58,8 @@ def input_key(p: PipelineState) -> str:
 
 def variants(p: PipelineState, s: Section) -> list[str]:
     # Explicit user section notes and material choices take priority over a proposed variant.
-    if (s.id == "hero" and s.structure in {"hero-overlay", "hero-centered"}
+    if (s.id == "hero" and not p.pillars.layout_style  # a layout style the user named decides its own opening
+            and s.structure in {"hero-overlay", "hero-centered"}
             and p.pillars.layout == Layout.VISUAL_FIRST.value
             and p.pillars.surface != Surface.GLASS.value and "Yêu cầu của bạn:" not in s.content):
         return ["hero-overlay", "hero-centered"]
@@ -91,7 +93,7 @@ def validate(raw: dict, p: PipelineState) -> Direction:
         s = by_id[decision.id]
         if decision.structure not in variants(p, s):
             raise ValueError("unsupported structure or conflict with a user choice")
-        if s.id in {"announcement", "site-header", "hero", "site-footer"} and decision.surface != "keep":
+        if (s.id in {"announcement", "site-header", "hero", "site-footer"} or s.structure == "full-bleed-band") and decision.surface != "keep":
             raise ValueError(f"{s.id}.surface={decision.surface!r}: surface must be 'keep' for this section")
     if any(a.structure == b.structure for a, b in zip(d.sections, d.sections[1:])):
         raise ValueError("consecutive sections need distinct structures")
@@ -144,10 +146,11 @@ class CreativeDirector:
                        "extracted_brief": p.brief, "assets_described": [a.model_dump() for a in p.assets],
                        "uploaded_assets": p.attachments,
                        "user_feedback": p.plan_feedback, "page": p.selected_page,
+                       "layout_style": rules_for(p.pillars.layout_style),
                        "preserve_order": locked_order(p),
                        "catalogue": [{"id": s.id, "content": s.content, "structure": s.structure,
                                       "variants": variants(p, s), "effect": s.effect,
-                                      "surface_options": (["keep"] if s.id in {"announcement", "site-header", "hero", "site-footer"}
+                                      "surface_options": (["keep"] if s.id in {"announcement", "site-header", "hero", "closing-cta", "site-footer"}
                                                           else ["keep", "base", "alt"]),
                                       "locked": s.id in {"announcement", "site-header", "hero", "closing-cta", "site-footer"}}
                                      for s in base]}

@@ -99,13 +99,13 @@ VIETNAMESE_FONTS = frozenset({
 THEMES: dict[Theme, ThemePreset] = {
     Theme.EDITORIAL_LUXURY: ThemePreset(
         theme=Theme.EDITORIAL_LUXURY, label_vi="Sang trọng & tĩnh lặng",
-        heading_font="Playfair Display", body_font="Inter", mono_font=None,
+        heading_font="Playfair Display", body_font="Geist", mono_font=None,
         radius_sm=0, radius_md=2, radius_lg=4, button_radius="2px", border="1px solid var(--border-subtle)",
         elevation="none — separate surfaces with 1px hairlines and whitespace",
         motion_duration_ms=600, motion_easing="cubic-bezier(0.16, 1, 0.3, 1)", landing_ratio=Ratio.PERFECT_FOURTH),
     Theme.PRECISION_TECH: ThemePreset(
         theme=Theme.PRECISION_TECH, label_vi="Hiện đại & chuẩn xác",
-        heading_font="Geist", body_font="Inter", mono_font="Geist Mono",
+        heading_font="Geist", body_font="Geist", mono_font="Geist Mono",
         radius_sm=4, radius_md=8, radius_lg=12, button_radius="8px",
         border="1px solid color-mix(in srgb, var(--text-primary) 10%, transparent)",
         elevation="layered low-opacity shadows (0.03-0.06) only on floating UI",
@@ -118,7 +118,7 @@ THEMES: dict[Theme, ThemePreset] = {
         motion_duration_ms=300, motion_easing="cubic-bezier(0.22, 1, 0.36, 1)", landing_ratio=Ratio.MAJOR_THIRD),
     Theme.NEO_BRUTALIST: ThemePreset(
         theme=Theme.NEO_BRUTALIST, label_vi="Cá tính & táo bạo",
-        heading_font="Space Grotesk", body_font="Inter", mono_font="JetBrains Mono",
+        heading_font="Space Grotesk", body_font="Manrope", mono_font="JetBrains Mono",
         radius_sm=0, radius_md=0, radius_lg=0, button_radius="0px", border="2px solid var(--text-primary)",
         elevation="hard offset shadow 4px 4px 0 var(--text-primary)",
         motion_duration_ms=150, motion_easing="cubic-bezier(0.2, 0, 0, 1)", landing_ratio=Ratio.PERFECT_FOURTH),
@@ -152,7 +152,7 @@ ANTI_SLOP_RULES: list[str] = [
     "No default indigo/purple/pink gradients on text or buttons; monochrome OKLCH depth or a <12% radial glow in brand hue.",
     "No repeated 'centered title + 3 identical icon cards' sections; vary rhythm (60/40 splits, tabs, numbered lists, bento).",
     "No center-everything: center only short headings with <= 2 lines (< 65ch); long text left-aligned.",
-    "No decorative emoji/icons on every heading; icons only for navigation or state.",
+    "No decorative emoji/icons on every heading; icons stand for something concrete (logo, contact, delivery, a step).",
     "No heavy default shadows (shadow-lg/xl); use surface contrast + 1px borders, multi-layer shadows at 0.03-0.06.",
     "No generic copy ('nâng tầm trải nghiệm', lorem ipsum, John Doe); concrete prices, specs, categories.",
     "Exactly 1 primary + 1 secondary CTA per viewport.",

@@ -23,6 +23,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel
 
 from chromaswarm.agents.consultant import fold
+from chromaswarm.agents.layout_library import catalogue, explain
 from chromaswarm.agents.llm import JSONChat, LLMError
 from chromaswarm.agents.knowledge import context as knowledge_context
 
@@ -105,6 +106,8 @@ class RuleChat:
 
     def respond(self, step, question, pillars, design_summary, history, message) -> ChatTurn:
         kind = (question or {}).get("kind")
+        if about := explain(message):  # "Bento là gì?" is a question, not an answer to the pending one
+            return ChatTurn(intent="ask", reply=about)
         if kind == "approval":
             return guard(ChatTurn(intent="answer", answer={"approve": False, "feedback": message}), question, message)
         if kind == "assets":
@@ -160,7 +163,8 @@ class LLMChat:
             "tru_cot_da_co": pillars, "thiet_ke_hien_tai": design_summary[:2500],
             "hoi_thoai_gan_day": history[-8:], "tin_nhan_moi": message,
         }
-        system = f"{SYSTEM}\n\n# TÀI LIỆU CHUẨN (trích)\n{self.kb}"
+        system = (f"{SYSTEM}\n\n# KHO 40 KIỂU BỐ CỤC (giải thích được, chỉ dùng khi người dùng gọi tên hoặc chọn)\n{catalogue()}"
+                  f"\n\n# TÀI LIỆU CHUẨN (trích)\n{self.kb}")
         try:
             data = self.chat.complete_json(system, json.dumps(context, ensure_ascii=False))
             turn = ChatTurn(intent=data.get("intent") if data.get("intent") in ("answer", "ask", "revise") else "ask",

@@ -7,13 +7,19 @@ Every default is marked in PRODUCT.md as sample content to replace at B12.
 
 from __future__ import annotations
 
+import json
 import re
 
 from pydantic import BaseModel
 
 from chromaswarm.agents.consultant import extract_cta, project_title
 from chromaswarm.developer.i18n import CLONE_PLACEHOLDERS_EN, copy_en, page_lang
+from chromaswarm.developer.industry import pack_for as industry_pack
+from chromaswarm.developer.order import OrderSpec, order_spec
+from chromaswarm.developer.photo_bot import credit_line
 from chromaswarm.developer.photos import stock_photos
+from chromaswarm.developer.real_content import RealContent, plain_subhead, true_facts, unbacked
+from chromaswarm.developer.uploads import own_files, public_path, shared_photos
 from chromaswarm.state_machine.pipeline_state import Domain, PipelineState
 
 
@@ -23,6 +29,7 @@ class Item(BaseModel):
     price: str = ""
     tag: str = ""
     category: str = ""  # for the category tabs of a product grid
+    image: str = ""  # the user's own photo of this item ("/images/…"); the shared photo list otherwise
 
 
 class PageCopy(BaseModel):
@@ -43,7 +50,8 @@ class PageCopy(BaseModel):
     footer_line: str
     tabs: list[tuple[str, str]]
     images: list[str] = []  # Clone mode, owned site: the reference's own photos (used before tonal placeholders)
-    logo: str | None = None
+    mark: str = ""  # drawn logo (developer/icons.py) for a brand without a logo of its own; "" = Clone
+    logo: str | None = None  # the user's logo (composer attachment, else the B4 upload); the brand name otherwise
     videos: list[str] = []
     quotes: list[tuple[str, str]] = []  # (quote, who) — sample testimonials, clearly marked as samples
     usp: list[str] = []  # brand promises (brief), shown in the usp strip
@@ -53,27 +61,42 @@ class PageCopy(BaseModel):
     cards: list[Item] = []  # bento cards: products for shops / projects for portfolios, features otherwise
     rows: list[tuple[str, str]] = []  # list rows: (entry, meta) — posts with dates, work history with periods
     lang: str = "vi"  # page language (developer/i18n.py): a Clone keeps the reference's language
+    product_ui: bool = False  # software without a real screenshot: the hero shows the product's interface
+    # Decorative app window of a software page (app_pages.preview_props): the product's own records,
+    # written by the copywriter for this product; empty = the team-board samples.
+    preview_nav: list[str] = []
+    preview_figures: list[tuple[str, str]] = []
+    preview_rows: list[tuple[str, str, str]] = []
+    contact: str = ""  # the owner's contact line (B4): address, hours, phone — shown on the contact page
+    routes: dict[str, str] = {}  # built pages, sitemap slug -> route (content/routes.ts)
+    more_href: str = "#details"  # the secondary CTA ("Xem chi tiết"): the story rows, else the part after the hero
+    learn_href: str = ""  # the feature showcase's "Tìm hiểu thêm": the page's FAQ, else no link
+    site: dict = {}  # SiteInfo (developer/site.py) for content/site.ts: name, share photo, channels, socials, bank
+    spare_images: list[str] | None = None  # stock photos no card shows (content.item_photos); None = not known
+    footer_links: list[tuple[str, str]] = []  # shop footer help links that lead somewhere (content.footer_links)
+    order: OrderSpec | None = None  # the form the main button opens (developer/order.py)
     taken: list[str] = []  # Clone measured sections: lines earlier sections of the page already show
 
 
 DEFAULTS: dict[Domain, dict] = {
-    Domain.ECOMMERCE: dict(
-        nav=["Bộ sưu tập", "Câu chuyện", "Hỏi đáp", "Liên hệ"],
-        facts=[("48h", "giao nội thành"), ("30 ngày", "đổi trả miễn phí"), ("2 năm", "bảo hành"), ("100%", "kiểm tra trước khi giao")],
-        items=[Item(name="Sản phẩm chủ lực", note="Mẫu bán chạy nhất", price="2.490.000₫", tag="Mới"),
-               Item(name="Phiên bản nhỏ gọn", note="Cho không gian hẹp", price="1.690.000₫"),
-               Item(name="Bộ đôi tiết kiệm", note="Mua kèm giảm 10%", price="3.990.000₫"),
-               Item(name="Phụ kiện đi kèm", note="Hoàn thiện bộ sản phẩm", price="390.000₫")],
-        categories=["Phòng khách", "Phòng ngủ", "Phòng làm việc", "Phụ kiện"],
-        faqs=[("Bao lâu thì nhận được hàng?", "Nội thành 48 giờ, tỉnh khác 3–5 ngày làm việc."),
-              ("Tôi có được đổi trả không?", "Đổi trả miễn phí trong 30 ngày nếu sản phẩm còn nguyên vẹn."),
-              ("Có lắp đặt tại nhà không?", "Có, đội lắp đặt đi kèm khi giao hàng, không tính phí."),
-              ("Thanh toán bằng cách nào?", "Chuyển khoản, thẻ hoặc thanh toán khi nhận hàng."),
-              ("Bảo hành ra sao?", "Bảo hành 2 năm cho lỗi kỹ thuật, bảo trì trọn đời có tính phí.")],
+    Domain.ECOMMERCE: dict(  # neutral: nothing that belongs to one kind of shop (developer/industry.py has those)
+        nav=["Sản phẩm", "Cách đặt hàng", "Hỏi đáp", "Liên hệ"],
+        facts=[("2–4 ngày", "giao toàn quốc"), ("Kiểm hàng", "trước khi trả tiền"), ("7 ngày", "đổi nếu lỗi từ cửa hàng"),
+               ("Tư vấn", "qua tin nhắn trước khi mua")],
+        items=[Item(name="Mẫu bán chạy", note="Được đặt nhiều nhất tháng này", price="390.000₫", tag="Bán chạy"),
+               Item(name="Mẫu mới về", note="Số lượng ít", price="450.000₫"),
+               Item(name="Combo hai món", note="Rẻ hơn mua lẻ", price="690.000₫"),
+               Item(name="Quà tặng", note="Gói sẵn, kèm thiệp", price="250.000₫")],
+        categories=["Bán chạy", "Mới về", "Combo", "Quà tặng"],
+        faqs=[("Bao lâu thì nhận được hàng?", "Nội thành 1–2 ngày, tỉnh khác 2–4 ngày làm việc."),
+              ("Có được kiểm hàng không?", "Có, bạn mở gói kiểm hàng trước khi trả tiền."),
+              ("Hàng lỗi thì sao?", "Cửa hàng đổi trong 7 ngày nếu lỗi từ phía cửa hàng."),
+              ("Thanh toán bằng cách nào?", "Chuyển khoản, ví điện tử hoặc thanh toán khi nhận hàng."),
+              ("Mua số lượng nhiều có giá riêng không?", "Có, nhắn cửa hàng để nhận báo giá.")],
     ),
     Domain.SAAS: dict(
         nav=["Tính năng", "Bảng giá", "Khách hàng", "Tài liệu"],
-        facts=[("99,9%", "thời gian hoạt động"), ("5 phút", "để bắt đầu"), ("24/7", "hỗ trợ"), ("ISO 27001", "bảo mật dữ liệu")],
+        facts=[("14 ngày", "dùng thử, không cần thẻ"), ("5 phút", "để bắt đầu"), ("24/7", "hỗ trợ"), ("ISO 27001", "bảo mật dữ liệu")],
         items=[Item(name="Gói Cơ bản", note="Cho nhóm đến 5 người", price="0₫"),
                Item(name="Gói Nhóm", note="Không giới hạn dự án", price="390.000₫/tháng", tag="Phổ biến"),
                Item(name="Gói Doanh nghiệp", note="SSO, phân quyền, SLA", price="Liên hệ")],
@@ -86,20 +109,20 @@ DEFAULTS: dict[Domain, dict] = {
     ),
     Domain.BOOKING: dict(
         nav=["Dịch vụ", "Bảng giá", "Đặt lịch", "Liên hệ"],
-        facts=[("8:00–21:00", "mỗi ngày"), ("15 phút", "xác nhận lịch"), ("4,9/5", "đánh giá"), ("Miễn phí", "đổi lịch trước 2 giờ")],
+        facts=[("8:00–21:00", "mỗi ngày"), ("15 phút", "xác nhận lịch"), ("Giá", "ghi rõ từng dịch vụ"), ("Miễn phí", "đổi lịch trước 2 giờ")],
         items=[Item(name="Dịch vụ tiêu chuẩn", note="60 phút", price="350.000₫"),
                Item(name="Dịch vụ nâng cao", note="90 phút", price="550.000₫", tag="Được chọn nhiều"),
                Item(name="Gói thành viên", note="5 lần, dùng trong 3 tháng", price="1.500.000₫")],
-        categories=["Chăm sóc", "Thư giãn", "Gói thành viên", "Quà tặng"],
+        categories=["Dịch vụ", "Gói", "Thành viên", "Quà tặng"],
         faqs=[("Tôi có cần đặt trước không?", "Nên đặt trước để giữ khung giờ, nhận khách vãng lai khi còn chỗ."),
               ("Đổi lịch thế nào?", "Đổi miễn phí trước 2 giờ qua link trong tin nhắn xác nhận."),
               ("Có chỗ đỗ xe không?", "Có chỗ đỗ xe máy và ô tô ngay trước cửa."),
               ("Thanh toán ra sao?", "Thanh toán tại quầy bằng tiền mặt, thẻ hoặc chuyển khoản."),
-              ("Có gói quà tặng không?", "Có thẻ quà tặng theo giá trị hoặc theo dịch vụ.")],
+              ("Có thẻ quà tặng không?", "Có thẻ quà tặng theo giá trị hoặc theo dịch vụ.")],
     ),
     Domain.EDTECH: dict(
         nav=["Khóa học", "Lộ trình", "Giảng viên", "Hỏi đáp"],
-        facts=[("12 tuần", "lộ trình"), ("40+", "bài thực hành"), ("1:1", "chấm bài"), ("Trọn đời", "xem lại bài giảng")],
+        facts=[("12 tuần", "lộ trình"), ("Bài tập", "sau mỗi buổi"), ("1:1", "chấm bài"), ("Trọn đời", "xem lại bài giảng")],
         items=[Item(name="Khóa nền tảng", note="Dành cho người mới", price="1.990.000₫"),
                Item(name="Khóa chuyên sâu", note="Dự án thực tế", price="3.490.000₫", tag="Khuyên dùng"),
                Item(name="Kèm cặp 1:1", note="8 buổi với giảng viên", price="5.900.000₫")],
@@ -113,7 +136,7 @@ DEFAULTS: dict[Domain, dict] = {
 }
 DEFAULTS[Domain.PORTFOLIO] = dict(
     nav=["Dự án", "Giới thiệu", "Kinh nghiệm", "Liên hệ"],
-    facts=[("8 năm", "kinh nghiệm"), ("40+", "dự án"), ("12", "khách hàng thường xuyên"), ("3", "giải thưởng")],
+    facts=[("4–8 tuần", "một dự án"), ("Hằng tuần", "cập nhật tiến độ"), ("Từ xa", "hoặc tại chỗ"), ("30 ngày", "hỗ trợ sau ra mắt")],
     items=[Item(name="Dự án nổi bật", note="Thiết kế & triển khai"), Item(name="Dự án thứ hai", note="Nghiên cứu người dùng"),
            Item(name="Dự án thứ ba", note="Hệ thống nhận diện")],
     categories=["Thiết kế", "Phát triển", "Nghiên cứu", "Viết"],
@@ -127,12 +150,12 @@ DEFAULTS[Domain.OTHER] = DEFAULTS[Domain.ECOMMERCE]
 
 # Sample story rows / feature points per domain (marked as sample content at B12; replaced by real copy).
 STORY: dict[Domain, list[tuple[str, str]]] = {
-    Domain.ECOMMERCE: [("Chọn vật liệu trước, thiết kế sau", "Mỗi lựa chọn bắt đầu từ vật liệu bền và an toàn, rồi mới đến hình dáng."),
-                       ("Làm ít mẫu, làm thật kỹ", "Danh mục gọn để mỗi sản phẩm được kiểm tra kỹ trước khi đến tay bạn."),
-                       ("Ở lại sau khi bán", "Bảo hành, bảo trì và tư vấn sau mua là một phần của sản phẩm."),
-                       ("Giao tận nơi, lắp đặt tận tay", "Đội giao hàng của cửa hàng lắp đặt và hướng dẫn sử dụng ngay tại nhà."),
-                       ("Giá rõ ràng từ đầu", "Giá niêm yết đã gồm thuế và phí giao nội thành, không phát sinh khi thanh toán."),
-                       ("Đổi ý vẫn kịp", "Trong 30 ngày, sản phẩm còn nguyên vẹn được đổi hoặc hoàn tiền.")],
+    Domain.ECOMMERCE: [("Ảnh chụp hàng thật", "Mỗi sản phẩm có ảnh chụp thật, không dùng ảnh mạng."),
+                       ("Giá ghi rõ từ đầu", "Giá và phí giao hiện trước khi đặt, không phát sinh khi nhận hàng."),
+                       ("Đóng gói cẩn thận", "Hàng được chèn kỹ để đến tay bạn như lúc rời cửa hàng."),
+                       ("Hỏi trước khi mua", "Nhắn tin để được tư vấn, trả lời trong giờ làm việc."),
+                       ("Kiểm hàng khi nhận", "Mở gói xem hàng trước khi trả tiền."),
+                       ("Đổi nếu lỗi", "Hàng lỗi từ cửa hàng được đổi trong 7 ngày.")],
     Domain.SAAS: [("Lên kế hoạch trong vài phút", "Tạo dự án, chia việc và đặt hạn cho cả nhóm từ một màn hình."),
                   ("Mọi việc ở cùng một chỗ", "Yêu cầu, lỗi và ý tưởng đổ về một hàng đợi; không còn tìm trong chat."),
                   ("Theo dõi tiến độ không cần họp", "Bảng tiến độ tự cập nhật khi từng việc chuyển trạng thái."),
@@ -141,8 +164,8 @@ STORY: dict[Domain, list[tuple[str, str]]] = {
                   ("Báo cáo cho quản lý", "Số liệu tuần được tổng hợp sẵn, xuất ra bảng tính bằng một nút.")],
     Domain.BOOKING: [("Đặt lịch trong 30 giây", "Chọn dịch vụ, chọn giờ trống và xác nhận, không cần gọi điện."),
                      ("Nhắc lịch tự động", "Tin nhắn nhắc trước một ngày và trước hai giờ để không lỡ hẹn."),
-                     ("Kỹ thuật viên có chứng chỉ", "Mỗi người phụ trách đều qua đào tạo và có chứng chỉ hành nghề."),
-                     ("Không gian riêng tư", "Phòng riêng, khử khuẩn sau mỗi lượt khách."),
+                     ("Người phục vụ có kinh nghiệm", "Mỗi người phụ trách đều được đào tạo trước khi nhận khách."),
+                     ("Sạch sẽ sau mỗi lượt", "Chỗ ngồi và dụng cụ được vệ sinh sau mỗi lượt khách."),
                      ("Bảng giá công khai", "Giá từng dịch vụ hiển thị rõ trước khi đặt."),
                      ("Đổi lịch linh hoạt", "Đổi miễn phí trước hai giờ ngay trong tin nhắn xác nhận.")],
     Domain.EDTECH: [("Học theo lộ trình", "Bài học sắp theo thứ tự, mỗi bài có mục tiêu và bài tập riêng."),
@@ -167,12 +190,12 @@ FEATURES: dict[Domain, list[tuple[str, str]]] = {
                   ("Ứng dụng di động", "Duyệt việc và trả lời bình luận ngay trên điện thoại."),
                   ("Tìm kiếm tức thì", "Gõ vài chữ là ra việc, tài liệu hay người phụ trách."),
                   ("API mở", "Kết nối hệ thống nội bộ qua API và webhook có tài liệu đầy đủ.")],
-    Domain.BOOKING: [("Chọn kỹ thuật viên", "Xem lịch trống của từng người và chọn người quen."),
+    Domain.BOOKING: [("Chọn người phục vụ", "Xem lịch trống của từng người và chọn người quen."),
                      ("Thanh toán trước", "Giữ chỗ bằng chuyển khoản hoặc ví điện tử."),
                      ("Thẻ thành viên", "Tích điểm sau mỗi lần đến, đổi lấy buổi miễn phí."),
                      ("Quà tặng", "Mua thẻ quà theo dịch vụ hoặc theo giá trị."),
-                     ("Đánh giá sau buổi", "Góp ý trực tiếp cho từng kỹ thuật viên."),
-                     ("Nhắc tái khám", "Lời nhắc theo liệu trình bạn đang theo.")],
+                     ("Đánh giá sau buổi", "Góp ý trực tiếp sau mỗi lần đến."),
+                     ("Nhắc lịch định kỳ", "Lời nhắc khi đến hạn quay lại.")],
     Domain.EDTECH: [("Video ngắn", "Mỗi bài dưới 15 phút, có phụ đề tiếng Việt."),
                     ("Bài tập tự chấm", "Chạy thử và nhận kết quả ngay trong trình duyệt."),
                     ("Lộ trình cá nhân", "Gợi ý bài tiếp theo theo điểm của bạn."),
@@ -183,17 +206,97 @@ FEATURES: dict[Domain, list[tuple[str, str]]] = {
 
 QUOTE_NOTE = "Lời khách hàng mẫu — thay bằng đánh giá thật ở bước bàn giao"
 QUOTES: dict[Domain, list[str]] = {
-    Domain.ECOMMERCE: ["Hàng giao đúng hẹn, lắp đặt gọn gàng, dùng mấy tháng vẫn như mới.",
+    Domain.ECOMMERCE: ["Hàng giống ảnh, đóng gói cẩn thận, giao đúng hẹn.",
                        "Tư vấn kỹ, không ép mua, giá đúng như trên web."],
     Domain.SAAS: ["Nhóm mình bỏ được hai cuộc họp mỗi tuần vì tiến độ đã hiện sẵn.",
                   "Cài đặt trong một buổi chiều, cả nhóm dùng được ngay hôm sau."],
-    Domain.BOOKING: ["Đặt lịch nhanh, đến nơi không phải chờ.", "Nhân viên nhẹ nhàng, phòng sạch, giá rõ ràng."],
+    Domain.BOOKING: ["Đặt lịch nhanh, đến nơi không phải chờ.", "Nhân viên nhẹ nhàng, sạch sẽ, giá rõ ràng."],
     Domain.EDTECH: ["Bài tập sát thực tế, giảng viên chấm rất kỹ.", "Học xong mình làm được dự án đầu tiên cho công ty."],
-    Domain.PORTFOLIO: ["Làm việc rõ ràng, đúng hạn, kết quả vượt mong đợi.", "Hiểu vấn đề nhanh và đề xuất đúng thứ chúng tôi cần."],
+    Domain.PORTFOLIO: ["Làm việc rõ ràng, đúng hạn, bàn giao đủ tài liệu.", "Hiểu vấn đề nhanh và đề xuất đúng thứ chúng tôi cần."],
 }
 QUOTES[Domain.OTHER] = QUOTES[Domain.ECOMMERCE]
 
+# Sample hero / closing lines per domain: plain statements, no formula (qa/ai_tells.py checks them).
+HEADLINE: dict[Domain, str] = {
+    Domain.ECOMMERCE: "Hàng thật, giá rõ, giao tận nơi", Domain.SAAS: "Cả nhóm thấy cùng một tiến độ",
+    Domain.BOOKING: "Chọn giờ trống, đến là được phục vụ", Domain.EDTECH: "Học có lộ trình, có người chấm bài",
+    Domain.PORTFOLIO: "Website và sản phẩm số, từ buổi trao đổi đầu tiên đến ngày ra mắt",
+}
+SUBHEAD: dict[Domain, str] = {
+    Domain.ECOMMERCE: "xem ảnh thật, giá và phí giao trước khi đặt.",
+    Domain.SAAS: "việc, hạn và người phụ trách nằm trên một bảng, tự cập nhật khi việc đổi trạng thái.",
+    Domain.BOOKING: "xem giờ còn trống và đặt ngay, không cần gọi điện.",
+    Domain.EDTECH: "mỗi buổi có bài giảng, bài tập và nhận xét của giảng viên.",
+    Domain.PORTFOLIO: "thiết kế và làm cho nhóm nhỏ, cập nhật hằng tuần và bàn giao đầy đủ.",
+}
+CLOSING: dict[Domain, str] = {
+    Domain.ECOMMERCE: "Chưa biết chọn món nào? Nhắn cửa hàng, có người tư vấn trong giờ làm việc.",
+    Domain.SAAS: "Dùng thử 14 ngày với việc thật của nhóm bạn, không cần thẻ.",
+    Domain.BOOKING: "Tuần này vẫn còn giờ trống, đặt trước để giữ chỗ.",
+    Domain.EDTECH: "Học thử bài đầu tiên trước khi đăng ký.",
+    Domain.PORTFOLIO: "Đang nhận dự án mới, gửi vài dòng về việc bạn cần làm.",
+}
+for _pool in (HEADLINE, SUBHEAD, CLOSING):
+    _pool[Domain.OTHER] = _pool[Domain.ECOMMERCE]
+
 _SLOGAN = re.compile(r"^\s*(?:slogan|thông điệp|tagline)\s*[:\-]\s*(.+)$", re.I)
+
+
+# A brand comes after a word that introduces it ("tên", "tiệm", "quán cà phê", "khách sạn"…) as a run of
+# capitalised words, and ends at the first lowercase word: "tiệm nail Hồng Nhung quận 7" -> "Hồng Nhung",
+# "mở tiệm bánh tên Bếp Nhà Mây ở Đà Nẵng" -> "Bếp Nhà Mây". Never the whole sentence, never cut short.
+_INTRO = re.compile(r"(?<!\w)(?:tên(?:\s+là)?|thương hiệu|nhãn hiệu|brand|tiệm|quán|cửa hàng|shop|salon|spa|studio|"
+                    r"công ty|nhà hàng|khách sạn|homestay|resort|villa|phòng khám|nha khoa|trung tâm|thẩm mỹ viện|"
+                    r"cafe|café|tiệm bánh|thương hiệu riêng)(?!\w)", re.I)
+_QUOTED = re.compile(r"(?:tên|thương hiệu|brand)\s+(?:là\s+)?[“\"']([^”\"']{2,40})[”\"']", re.I)
+_STOPS = {"ở", "tại", "muốn", "bán", "cho", "để", "với", "và", "quận", "phường", "huyện", "tp", "thành", "chuyên",
+          "của", "gần", "trên", "dành", "cần", "mới", "có", "đang", "web", "website", "trang", "làm", "mở", "khu"}
+PLACES = {"hà nội", "sài gòn", "đà nẵng", "đà lạt", "huế", "hội an", "nha trang", "phú quốc", "vũng tàu", "cần thơ",
+          "hải phòng", "tp hcm", "tphcm", "hồ chí minh", "quảng ninh", "hạ long", "sa pa", "sapa", "quy nhơn", "biên hòa"}
+CAMEL = re.compile(r"\b([A-Z][a-z]+[A-Z][A-Za-z]+|[A-Z]{2,}[a-z][A-Za-z]*)\b")
+
+
+def _capital_run(rest: str) -> str | None:
+    words, lower_skipped = [], 0
+    for raw in rest.split():
+        w = raw.strip(",.;:!?()“”\"'")
+        if not w:
+            break
+        if re.fullmatch(r"[QP]\d{1,2}", w):  # "Q3", "P7": a district, not part of the name
+            break
+        if w[:1].isupper() or (words and w[:1].isdigit()):
+            words.append(w)
+            if raw[-1:] in ",.;:!?)”\"'" or len(words) == 6:
+                break
+            continue
+        if words or w.lower() in _STOPS or lower_skipped == 3:
+            break
+        lower_skipped += 1  # "tiệm *bánh* tên …", "quán *cà phê* …": what it is, before its name
+    name = " ".join(words)
+    return name if words and name.lower() not in PLACES and len(name) <= 48 else None
+
+
+def named_brand(prompt: str) -> str | None:
+    """The brand the prompt names ("tên Mộc Trà", "quán cà phê Gác Nhỏ", "StockPilot"), whole and exact;
+    None when it names none (the B4 form or the brief gives it then)."""
+    text = prompt or ""
+    if m := _QUOTED.search(text):
+        return m.group(1).strip()
+    for m in _INTRO.finditer(text):
+        if name := _capital_run(text[m.end():]):
+            # "Tiệm Bánh Nhà Bơ": the capitalised intro word belongs to the name
+            intro = m.group(0)
+            return f"{intro} {name}" if intro[:1].isupper() and " " not in intro.strip() and intro.lower() != "tên" else name
+    if m := CAMEL.search(text):
+        return m.group(1)
+    return None
+
+
+def site_name(state: PipelineState) -> str:
+    """The name of the site for the tab title, DESIGN.md and PRODUCT.md: the brand the user gave (brief,
+    B4 form, prompt), else a short title of the project — never the opening of the prompt cut mid-sentence."""
+    return ((state.brief or {}).get("brand") or (state.real_content or {}).get("brand")
+            or named_brand(state.raw_prompt or "") or project_title(state.raw_prompt or "Dự án", limit=40).rstrip("…"))
 
 
 def _brand(title: str) -> str:
@@ -203,12 +306,108 @@ def _brand(title: str) -> str:
     return t[:1].upper() + t[1:]
 
 
+# Short menu label of each sitemap page (the sitemap titles are long English names: "Product Detail Page").
+PAGE_LABELS: dict[str, tuple[str, str]] = {
+    "home": ("Trang chủ", "Home"), "landing": ("Trang chủ", "Home"), "catalog": ("Sản phẩm", "Shop"),
+    "pdp": ("Chi tiết sản phẩm", "Product"), "cart": ("Giỏ hàng", "Cart"), "account": ("Tài khoản", "Account"),
+    "login": ("Đăng nhập", "Log in"), "dashboard": ("Bảng điều khiển", "Dashboard"), "workspace": ("Làm việc", "Workspace"),
+    "settings": ("Cài đặt", "Settings"), "services": ("Dịch vụ", "Services"), "booking": ("Đặt lịch", "Book"),
+    "my-bookings": ("Lịch của tôi", "My bookings"), "contact": ("Liên hệ", "Contact"), "directory": ("Khóa học", "Courses"),
+    "learn": ("Phòng học", "Learn"), "student": ("Học viên", "Students"), "projects": ("Dự án", "Projects"),
+    "project": ("Dự án", "Project"),
+}
+# Reached another way, never from the menu: the cart and account icons, a product / project card.
+OFF_MENU = {"cart", "pdp", "project", "account"}
+ORDER_ANCHOR = "#dat-hang"  # any link to it opens the order form (components/OrderDialog.tsx)
+
+# A menu word -> what it points at on the home page: section structures, "order" (the order form) or
+# "contact" (the contact page, else the footer that carries the owner's contact line). First match wins.
+_ANCHORS: list[tuple[re.Pattern, tuple[str, ...]]] = [(re.compile(p, re.I), kinds) for p, kinds in [
+    (r"liên hệ|contact|địa chỉ|tìm (đường|tiệm)", ("contact",)),
+    (r"hỏi|faq|question", ("accordion",)),
+    (r"kiểm tra|trắc nghiệm|quiz|tìm .*hợp|chọn .*hợp|loại da|skin type", ("picker-recommend",)),
+    (r"đánh giá|khách (hàng )?nói|cảm nhận|review|testimonial", ("testimonials",)),
+    (r"giá|gói|pricing|plan", ("price-list", "plan-cards")),
+    (r"câu chuyện|về (chúng|tiệm|mình|nhà)|giới thiệu|about|story|cách dùng|quy trình|how it works|tính năng|feature",
+     ("alternating-z", "feature-showcase", "split-5-7")),
+    (r"menu|thực đơn|sản phẩm|bộ sưu tập|mới về|bán chạy|món|dịch vụ|cửa hàng|danh mục|bảng size|shop|product|collection|"
+     r"service|khóa học|course|dự án|project|work",
+     ("grid-4", "bento", "sidebar-grid-4", "horizontal-scroller", "price-list", "picker-recommend")),
+    (r"đặt|order|book|mua|đăng ký|sign ?up|dùng thử|try", ("order",)),
+]]
+
+
 def nav_links(state: PipelineState, labels: list[str]) -> list[tuple[str, str]]:
-    """Links only to pages that exist (built or being built), so the handover never shows a 404."""
-    pages = {p.slug: p.title for p in state.sitemap}
-    built = [(pages.get(slug, slug), route) for slug, route in state.page_routes.items() if route != "/"]
-    anchors = [(label, "#") for label in labels]
-    return (built + anchors)[:5]
+    """Menu links that all lead somewhere: the built pages (short labels in the page's language), then the
+    menu words matched to a part of the home page ("/#faq"), the order form or the contact page. A word
+    nothing on the site answers is left out — never a "#" link. Hrefs are absolute ("/#faq") because the
+    header is shared by every page."""
+    en = page_lang(state) != "vi"
+    routes = {slug: route for slug, route in state.page_routes.items()}
+    labels_of = dict(PAGE_LABELS)
+    if state.domain is Domain.ECOMMERCE:  # a storefront besides the landing page is "the shop", not "home"
+        labels_of["home"] = ("Cửa hàng", "Shop")
+    else:
+        labels_of["home"] = ("Giới thiệu", "About")
+    built = [((labels_of.get(slug) or (slug, slug))[en], route) for slug, route in routes.items()
+             if route != "/" and slug not in OFF_MENU]
+    by_kind = _home_parts(state)
+    out = list(built)
+    for label in labels:
+        if any(_same(label, b) for b, _ in out):
+            continue
+        href = _anchor(label, by_kind, routes)
+        if href:
+            out.append((label, href))
+    return out[:5]
+
+
+def _home_parts(state: PipelineState) -> dict[str, str]:
+    """Section structure -> section id on the home page ("/"), which every page's shared header links into."""
+    home = next((slug for slug, route in state.page_routes.items() if route == "/"), state.selected_page)
+    try:
+        from chromaswarm.agents.planner import page_sections  # local: the planner reads this module's neighbours
+        sections = page_sections(state.model_copy(update={"selected_page": home}))
+    except Exception:
+        return {}
+    by_kind: dict[str, str] = {}
+    for s in sections:
+        by_kind.setdefault(s.structure, s.id)
+    return by_kind
+
+
+def footer_links(state: PipelineState, cta: str, en: bool) -> list[tuple[str, str]]:
+    """The shop footer's help links that lead somewhere: FAQ, the order form, the contact page, and the policy
+    page every site has (/chinh-sach: how visitors' details are kept, plus the owner's delivery / return policy)."""
+    by_kind, routes = _home_parts(state), state.page_routes
+    links = [("FAQ" if en else "Câu hỏi thường gặp", f"/#{by_kind['accordion']}" if "accordion" in by_kind else ""),
+             (cta, ORDER_ANCHOR), ("Contact" if en else "Liên hệ", routes.get("contact", "")),
+             ("Policies" if en else "Chính sách", "/chinh-sach")]
+    return [(label, href) for label, href in links if href]
+
+
+def _same(a: str, b: str) -> bool:
+    return a.strip().lower() == b.strip().lower()
+
+
+def _anchor(label: str, by_kind: dict[str, str], routes: dict[str, str]) -> str:
+    for pattern, kinds in _ANCHORS:
+        if not pattern.search(label):
+            continue
+        for kind in kinds:
+            if kind == "order":
+                return ORDER_ANCHOR
+            if kind == "contact":
+                return routes.get("contact") or ("/#site-footer" if "footer-columns" in by_kind else "")
+            if kind in by_kind:
+                return f"/#{by_kind[kind]}"
+        return ""  # the word is clear but the site has no such part
+    # Any other word the owner put in the menu is most often a group of what they sell ("Dưỡng da").
+    listing = next((by_kind[k] for k in _LISTINGS if k in by_kind), "")
+    return f"/#{listing}" if listing else ""
+
+
+_LISTINGS = ("grid-4", "bento", "sidebar-grid-4", "price-list", "horizontal-scroller")
 
 
 def owned_clone_copy(copy: PageCopy, content: dict) -> PageCopy:
@@ -230,7 +429,8 @@ def owned_clone_copy(copy: PageCopy, content: dict) -> PageCopy:
     nav = [(label, href) for label, href in header.get("nav", []) if label != brand]  # the logo is not a nav item
     if nav:
         updates["nav"] = [label for label, _ in nav][:5]
-        updates["nav_links"] = [(label, href if href.startswith(("/", "#", "http")) else "#") for label, href in nav][:5]
+        # entries with no address on this site are left out (QA dead-link), never "#"
+        updates["nav_links"] = [(label, href) for label, href in nav if href.startswith(("/", "http")) or len(href) > 1 and href.startswith("#")][:5]
     # Each kind of copy comes only from the section kind that holds it on the reference page.
     items = [i for v in by_kind("bento", "grid-4", "horizontal-scroller") for i in v.get("items", []) if i.get("title")]
     if len(items) >= 2:
@@ -262,34 +462,86 @@ def owned_clone_copy(copy: PageCopy, content: dict) -> PageCopy:
 
 
 def build_copy(state: PipelineState) -> PageCopy:
-    d = DEFAULTS.get(state.domain or Domain.OTHER, DEFAULTS[Domain.ECOMMERCE])
+    copy = _build_copy(state)
+    from chromaswarm.developer.app_pages import format_price  # local: app_pages stays free of content at import
+    def tidy(i: Item) -> Item:  # one price format; a note starts with a capital ("đặt trước 1 ngày" as typed)
+        return i.model_copy(update={"price": format_price(i.price), "note": i.note[:1].upper() + i.note[1:]})
+    copy = copy.model_copy(update={"items": [tidy(i) for i in copy.items], "cards": [tidy(i) for i in copy.cards]})
+    copy = item_photos(state, copy)
+    real = state.real_content or {}
+    # The main button opens a real order / booking / contact form, built from the page's own list
+    # and the contact line the owner typed (its phone / Zalo / email become the fallback channels).
+    spec = order_spec(state.domain, copy.brand, copy.cta, copy.items, str(real.get("contact") or ""),
+                      industry_pack(state), copy.lang)
+    # A cart only once the cart page exists (developer/cart.py); content/order.ts is rewritten on every page build.
+    if copy.shop and (route := state.page_routes.get("cart")):
+        spec = spec.model_copy(update={"cart": route})
+    extra = {"footer_links": footer_links(state, copy.cta, copy.lang != "vi")} if state.selected_page != "clone" else {}
+    if state.selected_page != "clone":
+        from chromaswarm.developer.icons import mark_for
+        said = f"{state.raw_prompt or ''} {real.get('offer') or ''} {' '.join(i.name for i in copy.items[:3])}"
+        copy = copy.model_copy(update={"mark": mark_for(said) or "initial"})
+    from chromaswarm.developer.site import site_info
+    site = site_info(copy, real).model_dump()
+    return copy.model_copy(update={"order": spec, "routes": dict(state.page_routes), "site": site, **_in_page_links(state), **extra})
+
+
+def _in_page_links(state: PipelineState) -> dict:
+    """Targets of the in-page links, from the sections this page is built with (each section root has id=<its id>)."""
+    try:
+        from chromaswarm.agents.planner import page_sections  # local: keeps this module free of the planner at import
+        sections = page_sections(state)
+    except Exception:
+        return {}
+    ids = [s.id for s in sections if s.structure not in ("sticky-bar", "announcement-bar", "footer-columns")]
+    if not ids:
+        return {}
+    hero = next((n for n, sid in enumerate(ids) if "hero" in sid), -1)
+    after = ids[hero + 1] if hero + 1 < len(ids) else ids[-1]
+    more = "#details" if any(s.structure == "alternating-z" for s in sections) else f"#{after}"
+    faq = next((s.id for s in sections if s.structure == "accordion"), "")
+    return {"more_href": more, "learn_href": f"#{faq}" if faq else ""}
+
+
+def _build_copy(state: PipelineState) -> PageCopy:
+    dom = state.domain or Domain.OTHER
+    d = DEFAULTS.get(dom, DEFAULTS[Domain.ECOMMERCE])
+    # What the business sells (bakery, nail salon…) picks the samples within the domain (developer/industry.py)
+    pk = industry_pack(state) or {}
     title = project_title(state.raw_prompt or "Dự án", limit=40).rstrip("…")
-    brand = _brand(title)
+    brand = named_brand(state.raw_prompt or "") or _brand(title)
     cta = extract_cta(state.pillars.scope or "") or "Liên hệ ngay"
+    cta = cta[:1].upper() + cta[1:]
     slogan = next((m.group(1).strip() for a in state.assets if (m := _SLOGAN.match(a.path_or_text))), None)
-    headline = slogan or f"{brand}, làm đúng từ chi tiết nhỏ nhất"
-    persona = (state.pillars.scope or "").split(",")[0].strip()
-    subhead = (f"Dành cho {persona[:1].lower() + persona[1:]}: " if persona else "") + \
-        "rõ ràng về chất liệu, giá và thời gian nhận hàng ngay trên trang này."
+    headline = slogan or pk.get("headline") or HEADLINE[dom]
+    # The hero speaks to the customer: never the owner's description of them ("Dành cho mấy mẹ bỉm sữa…")
+    sub = pk.get("subhead") or SUBHEAD[dom]
+    story = pk.get("story") or STORY.get(dom, STORY[Domain.ECOMMERCE])
+    items = [Item(name=n, note=note, price=price, tag=tag) for n, note, price, tag in pk["items"]] if "items" in pk else d["items"]
+    features = pk.get("features") or FEATURES.get(dom)
+    nav = pk.get("nav") or d["nav"]
     copy = PageCopy(
-        brand=brand, headline=headline, subhead=subhead, cta=cta, cta_secondary="Xem chi tiết",
+        brand=brand, headline=headline, subhead=sub[:1].upper() + sub[1:], cta=cta, cta_secondary="Xem chi tiết",
         shop=state.domain is Domain.ECOMMERCE,
-        nav=d["nav"], nav_links=nav_links(state, d["nav"]), facts=d["facts"],
-        story=STORY.get(state.domain or Domain.OTHER, STORY[Domain.ECOMMERCE]),
-        quotes=[(q, QUOTE_NOTE) for q in QUOTES.get(state.domain or Domain.OTHER, QUOTES[Domain.ECOMMERCE])],
-        cards=([Item(name=t, note=n) for t, n in FEATURES[state.domain]] if state.domain in FEATURES else d["items"]),
-        items=d["items"], categories=d["categories"], faqs=d["faqs"],
-        rows=sample_rows(STORY.get(state.domain or Domain.OTHER, STORY[Domain.ECOMMERCE])),
-        closing=f"Sẵn sàng bắt đầu? {cta} chỉ mất một phút.",
+        nav=nav, nav_links=nav_links(state, nav), facts=pk.get("facts") or d["facts"],
+        story=story,
+        quotes=[(q, QUOTE_NOTE) for q in pk.get("quotes") or QUOTES.get(dom, QUOTES[Domain.ECOMMERCE])],
+        cards=([Item(name=t, note=n) for t, n in features] if features and dom is not Domain.ECOMMERCE else items),
+        items=items, categories=pk.get("categories") or d["categories"], faqs=pk.get("faqs") or d["faqs"],
+        rows=sample_rows(story),
+        closing=pk.get("closing") or CLOSING[dom],
         # The sample-content note lives in PRODUCT.md and the B12 handover, not on the page itself:
         # a disclaimer in the footer makes every page read as an unfinished mockup (design critic).
         footer_line=f"© {brand}. Bảo lưu mọi quyền.",
-        tabs=[("Mô tả", "Thông tin tổng quan về sản phẩm và cách sử dụng."),
-              ("Chất liệu", "Thành phần, nguồn gốc và cách bảo quản."),
-              ("Giao hàng", "Thời gian giao, phí vận chuyển và chính sách đổi trả.")],
+        tabs=pk.get("tabs") or [("Mô tả", "Thông tin tổng quan về sản phẩm và cách sử dụng."),
+                                ("Thông tin", "Thành phần, kích cỡ và cách bảo quản."),
+                                ("Giao hàng", "Thời gian giao, phí vận chuyển và đổi hàng.")],
     )
     if state.brief:
-        copy = apply_brief(copy, state.brief, state.pillars.scope or "")
+        copy = apply_brief(copy, state.brief, state.pillars.scope or "", state)
+    real = RealContent.model_validate(state.real_content) if state.real_content else None
+    if real and state.selected_page != "clone":
+        copy = apply_real(copy, real)
     lang = page_lang(state)
     if lang != "vi":  # a Clone keeps its reference's language: sample copy in that language
         en = copy_en(state.domain, brand)
@@ -297,20 +549,48 @@ def build_copy(state: PipelineState) -> PageCopy:
     clone = state.clone
     if state.selected_page == "clone" and clone and clone.owned and clone.content:
         return with_attachment_media(owned_clone_copy(copy, clone.content), state.attachments)
-    # No photos of their own: free-license stock photos picked by topic (§1.3, never grey boxes) — Creative only.
     # A Clone never adds pictures the reference did not have: its picture slots stay exact-size skeletons
     # (the Art placeholder) until the user brings their own (B4 uploads).
     is_clone = state.selected_page == "clone" and clone is not None
-    if not is_clone and (photos := stock_photos(f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)):
+    own = [public_path(f) for f in shared_photos(state)]
+    if state.domain is Domain.SAAS and not own_files(state, "product-image") and state.selected_page != "clone" \
+            and not any(a.get("kind") == "image" for a in state.attachments):  # a real screenshot beats a drawn one
+        copy = copy.model_copy(update={"product_ui": True})
+    if logos := own_files(state, "logo"):
+        copy = copy.model_copy(update={"logo": public_path(logos[0])})
+    # The user's own photos first (B4 upload); none: photos found by the bot, then curated stock (§1.3)
+    if own:
+        copy = copy.model_copy(update={"images": own})
+    elif state.page_photos:  # found and checked by eye by the photo bot for this brief
+        pool = [public_path(x["url"]) if x["url"].startswith("uploads/") else x["url"] for x in state.page_photos]
+        copy = copy.model_copy(update={"images": lead_photo(pool, f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)})
+    elif not is_clone and (photos := stock_photos(f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)):
         copy = copy.model_copy(update={"images": photos})
     if state.page_copy and lang == "vi":  # written (in Vietnamese) by the LLM copywriter and validated there
         copy = apply_written_copy(copy, state.page_copy)
+        if real and state.selected_page != "clone":  # the user's own list, numbers and words always win
+            copy = apply_real(copy, real, written=True)
     if state.selected_page == "clone" and clone and not clone.owned:
         # Structure clone: the page is a template for the user's own words. The lines a visitor reads
         # first are clear placeholders (never the reference's text, never a name guessed from the prompt).
         copy = copy.model_copy(update=CLONE_PLACEHOLDERS if lang == "vi" else CLONE_PLACEHOLDERS_EN)
         copy = user_clone_content(copy, clone.user_texts, clone.user_images)
-    return with_attachment_media(copy, state.attachments)
+    copy = with_attachment_media(copy, state.attachments)
+    # the licence of a Creative Commons photo asks for its author: last, so no rewritten copy can drop it
+    shown = {str(u).split("?")[0] for u in [*copy.images, *(i.image for i in copy.items if i.image)]}
+    credit = credit_line([x for x in [*(state.page_photos or []), *(state.item_photos or {}).values()] if str(x.get("url", "")).split("?")[0] in shown])
+    return copy.model_copy(update={"footer_line": f"{copy.footer_line} {credit}".strip()}) if credit else copy
+
+
+def lead_photo(pool: list[str], text: str, domain) -> list[str]:
+    """The opening photo shows what the business does when one of its trade's scenes does (a roastery: its roaster)."""
+    from chromaswarm.developer.photos import CDN, HEROES, topic_of
+    topic = topic_of(text, domain)
+    for words, pid in HEROES.get(topic or "", []):
+        if words.search(text):
+            lead = next((u for u in pool if pid in u), f"{CDN}{pid}?auto=format&fit=crop&q=80")
+            return [lead, *[u for u in pool if u != lead]]
+    return pool
 
 
 def with_attachment_media(copy: PageCopy, attachments: list[dict]) -> PageCopy:
@@ -326,7 +606,112 @@ def with_attachment_media(copy: PageCopy, attachments: list[dict]) -> PageCopy:
     return copy.model_copy(update=update)
 
 
-def apply_brief(copy: PageCopy, brief: dict, scope: str) -> PageCopy:
+def item_photos(state: PipelineState, copy: PageCopy) -> PageCopy:
+    """Curated stock photos go to the items they show (photos.item_photos), not by position: a page about
+    sourdough never shows cupcakes on the sourdough card, and the hero photo is not repeated on a card.
+    The user's own photos and the photo bot's (checked by eye for this brief) are left as they are."""
+    if not copy.items or state.selected_page == "clone":
+        return copy
+    from chromaswarm.developer.photos import CDN, item_photos as photos_for, topic_ids, topic_of
+    brand = copy.brand
+    text = f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}"
+    topic = topic_of(text, state.domain)
+    curated = photos_for(topic, [i.name for i in copy.items], text) if topic else []
+    stock = bool(topic and copy.images and copy.images[0].startswith(f"{CDN}{topic_ids(topic, text)[0]}"))
+    pics = curated if stock or curated and state.item_photos is not None else [""] * len(copy.items)
+    # photos found for single items (photo_bot.for_items, checked by eye for that item's name)
+    found = state.item_photos or {}
+    # (a curated photo of that very subject, checked by a person, comes first)
+    pics = [pic if pic not in ("", "-") else found.get(i.name, {}).get("url") or pic for i, pic in zip(copy.items, pics)]
+    if not stock:
+        if state.item_photos is not None:
+            # every item was searched by name: one without a photo of its own gets the trade's photo of that subject,
+            # else the drawn placeholder, never whichever photo comes next in the pool
+            pics = [pic or "-" for pic in pics]
+        if not any(pics):
+            return copy
+        items = [i if i.image or not pic else i.model_copy(update={"image": pic}) for i, pic in zip(copy.items, pics)]
+        by_name = {i.name: i.image for i in items}
+        shown = {(i.image or "").split("?")[0] for i in items}
+        return copy.model_copy(update={"items": items, "cards": [c if c.image or not by_name.get(c.name) else c.model_copy(update={"image": by_name[c.name]}) for c in copy.cards],
+                                       **({"spare_images": story_photos(copy, topic, text, shown | {copy.images[0].split("?")[0]} if copy.images else shown,
+                                                                                    [u for u in copy.images[1:] if u.split("?")[0] not in shown])} if state.item_photos is not None else {})})
+    items = [i if i.image else i.model_copy(update={"image": pic}) for i, pic in zip(copy.items, pics)]
+    by_name = {i.name: i.image for i in items}
+    cards = [c if c.image or c.name not in by_name else c.model_copy(update={"image": by_name[c.name]}) for c in copy.cards]
+    used = {u.split("?")[0] for u in [copy.images[0], *pics]}
+    # a story row never shows what a card's name belongs to ("cold brew" beside "Rang theo đơn"): only scenes are spare
+    spare = story_photos(copy, topic, text, used, [u for u in copy.images[1:] if u.split("?")[0] not in used])
+    return copy.model_copy(update={"items": items, "cards": cards, "spare_images": spare})
+
+
+def story_photos(copy: PageCopy, topic: str | None, text: str, used: set[str], spare: list[str]) -> list[str]:
+    """The story's photos, those of what it tells first ("Rang theo đơn" → the roaster at work)."""
+    from chromaswarm.developer.photos import CDN, HEROES, SUBJECTS
+    told = " ".join(f"{t} {x}" for t, x in copy.story).lower()
+    scenes = [pid for words, pid in HEROES.get(topic or "", []) if words.search(text)]
+    if not scenes:
+        return spare
+    more = [f"{CDN}{pid}?auto=format&fit=crop&q=80" for pid in SUBJECTS if pid not in scenes
+            and SUBJECTS[pid] and SUBJECTS[pid] == SUBJECTS[scenes[0]] and any(re.search(rf"\b{re.escape(w)}\b", told) for w in SUBJECTS[pid])]
+    lead = [u for u in more if u.split("?")[0] not in used]
+    return [*lead, *[u for u in spare if u.split("?")[0] not in {x.split("?")[0] for x in lead}]]
+
+
+def guess_category(name: str, categories: list[str]) -> str:
+    """The category an item's own name says it is in ("Bánh kem bắp" -> "Bánh kem"); "" when it does not say.
+    Never a category handed out in turn: a filter would then show a croissant under "Bánh kem"."""
+    low = name.lower()
+    hits = [c for c in categories if c and c.lower() in low]
+    return max(hits, key=len) if hits else ""
+
+
+def apply_real(copy: PageCopy, real: RealContent, written: bool = False) -> PageCopy:
+    """The business's real content (B4 form) in place of the samples; empty fields keep the samples.
+
+    `written`: applied again over the copywriter's text, which was given the same facts — only what
+    must stay exactly as the user typed it (their list, numbers, customers' words, answers, contact)."""
+    up: dict = {}
+    if real.items:
+        items = [Item(name=i.name, price=i.price, note=i.note, image=public_path(i.image) if i.image else "",
+                      category=guess_category(i.name, copy.categories))
+                 for i in real.items]
+        up["items"] = items
+        up["cards"] = items[:max(len(copy.cards), 3)]  # the owner's list, never sample features beside it
+    if real.given():  # no sample number beside the owner's own: what they did not say is not shown
+        up["facts"] = true_facts(real)
+    if real.reviews:
+        up["quotes"] = [(q, who or "Khách hàng") for q, who in real.reviews]
+    if real.faqs:
+        up["faqs"] = list(real.faqs)  # a sample question would come with a made-up answer
+    if real.policy:
+        up["faqs"] = [*up.get("faqs", []), *[p for p in real.policy if p[0] not in {q for q, _ in real.faqs}]]
+    if real.contact:
+        up["contact"] = real.contact  # shown as its own lines in the footer, never run into the © line
+    if not written and real.given() and copy.lang == "vi":
+        mine = " ".join([json.dumps(real.model_dump(), ensure_ascii=False)])
+        if real.offer and len(real.offer) <= 64 and copy.headline in HEADLINE.values():
+            up["headline"] = real.offer[:1].upper() + real.offer[1:].rstrip(".")  # no trade's own headline: what they said they do
+        elif unbacked(copy.headline, mine):
+            up["headline"] = f"{copy.cta} tại {copy.brand}"
+        if unbacked(copy.closing, mine):
+            up["closing"] = f"{copy.cta} tại {copy.brand}."
+        if not real.offer and (line := plain_subhead(real)):
+            up["subhead"] = line
+        elif unbacked(copy.subhead, mine):
+            up["subhead"] = f"{copy.brand}."
+    if not written:
+        if real.offer and "headline" in up and up["headline"].lower().startswith(real.offer.lower().rstrip(".")):
+            up["subhead"] = ". ".join(t for t, _ in real.different[:3]) + "." if real.different else plain_subhead(real) or copy.subhead
+        elif real.offer:
+            up["subhead"] = real.offer[:1].upper() + real.offer[1:]
+        if real.different:
+            up["story"] = [(t, b) for t, b in real.different]
+            up["usp"] = [t for t, _ in real.different][:4]
+    return copy.model_copy(update=up)
+
+
+def apply_brief(copy: PageCopy, brief: dict, scope: str, state: PipelineState | None = None) -> PageCopy:
     """What the user's brief states in their own words replaces the sample copy."""
     up: dict = {}
     if brief.get("brand"):
@@ -348,8 +733,8 @@ def apply_brief(copy: PageCopy, brief: dict, scope: str) -> PageCopy:
         up["cards"] = items[:len(copy.cards)]
     if brief.get("nav"):
         up["nav"] = brief["nav"]
-        built = [link for link in copy.nav_links if link[1] != "#"]  # real pages first, then the user's menu
-        up["nav_links"] = (built + [(label, "#") for label in brief["nav"]])[:5]
+        if state is not None:  # real pages first, then the user's menu words that lead somewhere
+            up["nav_links"] = nav_links(state, brief["nav"])
     if brief.get("usp"):
         up["usp"] = brief["usp"]
         up["announcement"] = " · ".join(brief["usp"][:2])
@@ -368,6 +753,9 @@ def apply_written_copy(copy: PageCopy, written: dict) -> PageCopy:
     for pool in ("story", "faqs"):
         if written.get(pool):
             updates[pool] = [tuple(x) for x in written[pool]]
+    if pv := written.get("preview"):
+        updates.update(preview_nav=pv["nav"], preview_figures=[tuple(x) for x in pv["figures"]],
+                       preview_rows=[tuple(x) for x in pv["rows"]])
     if written.get("categories"):
         updates["categories"] = written["categories"]
     for pool in ("items", "cards"):

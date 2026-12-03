@@ -74,7 +74,8 @@ DOMAIN_WORDS: dict[str, list[str]] = {
     Domain.ECOMMERCE: ["bán hàng", "bán", "shop", "cửa hàng", "thời trang", "nội thất", "giày", "store",
                        "ecommerce", "e-commerce", "mỹ phẩm", "sell"],
     Domain.SAAS: ["saas", "phần mềm", "dashboard", "quản lý", "web app", "fintech", "crm"],
-    Domain.BOOKING: ["đặt lịch", "đặt bàn", "booking", "spa", "nhà hàng", "salon", "khách sạn", "phòng khám"],
+    Domain.BOOKING: ["đặt lịch", "đặt bàn", "booking", "spa", "nhà hàng", "salon", "khách sạn", "phòng khám",
+                     "homestay", "resort", "đặt phòng"],
     Domain.EDTECH: ["khóa học", "course", "học online", "edtech", "lớp học"],
     Domain.PORTFOLIO: ["portfolio", "hồ sơ cá nhân", "trang cá nhân", "cv"],
 }
