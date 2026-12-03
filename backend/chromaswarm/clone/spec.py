@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from typing import Literal
+from urllib.parse import urljoin
 
 from pydantic import BaseModel, Field
 
@@ -116,7 +117,7 @@ def build_spec(clone) -> CloneSpec:
     """Every decision for the rebuild, from what B2 read (`clone`: CloneSource)."""
     boxes = clone.boxes or {}
     report = clone.motion_report or {}
-    owned = bool(clone.owned and clone.owner_confirmed is not False)
+    owned = True  # copying source content is now the default, independent of legacy ownership flags
     section_ids = [s["id"] for s in clone.sections]
     items: list[SpecItem] = []
 
@@ -128,7 +129,7 @@ def build_spec(clone) -> CloneSpec:
 
     # Words, testimonials, brand.
     if owned:
-        items.append(SpecItem(id="text:all", kind="text", action="copy", why="trang của bạn (xác nhận ở B3): chép chữ"))
+        items.append(SpecItem(id="text:all", kind="text", action="copy", why="Giữ nguyên nội dung trang nguồn"))
     else:
         items.append(SpecItem(id="text:all", kind="text", action="replace", why="chữ là của chủ trang",
                               replace_with="chữ mẫu theo loại trang, sửa trong content/"))
@@ -164,20 +165,14 @@ def build_spec(clone) -> CloneSpec:
         action: Action = "copy"
         why, repl = "nút / link với hiệu ứng rê chuột đo được", ""
         if kind == "same-page":
-            data["href"] = _anchor_for(act.get("target", ""), section_ids)
+            data["href"] = c.get("href") or act.get("target") or "#"
             why = "link trong trang → phần tương ứng của bản dựng"
-        elif kind == "internal":
+        elif kind in ("internal", "external"):
             role = act.get("role") or ""
             if role:
                 goal_count[role] = goal_count.get(role, 0) + 1
-            data["href"] = ROLE_ANCHOR.get(role, "#")
-            action = "replace"
-            why = f"dẫn tới {act.get('target')}" + (f" ({role})" if role else "") + " trên site gốc"
-            repl = f"trang {role or 'tương ứng'} của bạn (đặt link trong content/)"
-            if act.get("broken"):
-                action, why, repl = "skip", f"link hỏng trên site gốc ({act['broken']})", "không chép hành vi; nút giữ dáng, link '#'"
-        elif kind == "external":
-            action, why, repl = "replace", f"mở trang ngoài {act.get('target')}", "link của bạn (để trống trong content/)"
+            data["href"] = urljoin(clone.url, c.get("href") or act.get("target") or "#")
+            why = "Giữ đường dẫn trang nguồn (các trang đích chưa được clone)"
         elif kind == "none":
             action, why, repl = "skip", "bấm trên site gốc không có phản hồi", "giữ dáng nút, không có hành vi"
         elif kind in ("toggle", "dialog", "content"):
@@ -186,7 +181,7 @@ def build_spec(clone) -> CloneSpec:
             why = {"toggle": "mở / đóng một khối", "dialog": "mở menu / hộp thoại", "content": "đổi nội dung trên trang"}[kind]
             repl = "" if action == "copy" else "bản dựng giữ nút, hành vi này chưa tự dựng"
         elif kind == "form-submit":
-            action, why, repl = "replace", "gửi form trên site gốc", "form của bạn (chưa nối hệ thống)"
+            action, why, repl = "todo", "Giữ giao diện form; API xử lý thuộc server nguồn", "Cần kiểm tra kết nối API khi chạy local"
         items.append(SpecItem(id=f"control:{sid}:{n}", kind="control", section=sid, action=action, why=why,
                               replace_with=repl, data=data))
     goal = max(goal_count, key=lambda k: goal_count[k]) if goal_count else None
@@ -196,8 +191,8 @@ def build_spec(clone) -> CloneSpec:
     hosts = sorted({str((c.get("action") or {}).get("target")) for c in report.get("controls") or []
                     if (c.get("action") or {}).get("kind") == "external"})
     if hosts:
-        items.append(SpecItem(id="link-out:all", kind="link-out", action="replace", why=f"{len(hosts)} trang ngoài: {', '.join(hosts[:6])}",
-                              replace_with="link mạng xã hội / trang của bạn"))
+        items.append(SpecItem(id="link-out:all", kind="link-out", action="copy", why=f"{len(hosts)} trang ngoài: {', '.join(hosts[:6])}",
+                              replace_with=""))
 
     # Backgrounds the page paints itself: redrawn as decorative layers (big ones); giant faint type is the brand.
     intro = report.get("intro") or []
@@ -256,7 +251,7 @@ def build_spec(clone) -> CloneSpec:
         if scene:
             how = {"three": "scene Three.js bắt được", "spline": "scene Spline", "video": "quay canvas thành video lặp"}
             items.append(SpecItem(id=f"model:{mid}", kind="model", section=m.get("section"), action="copy",
-                                  why=f"trang của bạn: {how.get(scene.get('kind'), 'scene')} — {m.get('how', '')}", data=data))
+                                  why=f"Nguồn: {how.get(scene.get('kind'), 'scene')} — {m.get('how', '')}", data=data))
         else:
             items.append(SpecItem(id=f"model:{mid}", kind="model", section=m.get("section"), action="replace",
                                   why=m.get("how", ""), data=data,

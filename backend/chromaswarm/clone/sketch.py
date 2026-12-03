@@ -10,24 +10,51 @@ B2 (after the effect check), as a pass of its own:
    sketched piece covers are reading gaps (e.g. a column of cards that kept moving while it was measured).
 3. Gaps are measured again with every animation paused (`REGION_JS`): the pieces found there are added to
    their section, the sketch is redrawn and the coverage computed again.
-4. Reference screenshot | sketch, screen by screen, go to `artifacts/sketch/` for the user (B7).
+4. Separate source screenshots and sketches, section by section, go to `artifacts/sketch/` (B7).
 
 B10 (before the colour pass): the rebuild's wireframe is measured the same way and drawn as a sketch;
 reference sketch | rebuild sketch, screen by screen, plus how much of the reference's sketched area the
 rebuild covers per section (`compare_sketches`).
 
-Only geometry and computed style are used; no words or pictures leave the reference page.
+Component metadata holds geometry and computed style, never source strings or media URLs.
 """
 
 from __future__ import annotations
 
 import base64
 import html
+import json
+import re
 from pathlib import Path
 
 CELL = 24
-SCREEN_H = 900
-WIDTH = 1440
+
+
+def _vector(p: dict, ink: str) -> str:
+    """Render measured geometry through an allowlist, never interpolate source SVG markup."""
+    vector = p.get("vector") or {}
+    vb = vector.get("viewBox", [])
+    if len(vb) != 4 or not all(isinstance(v, (int, float)) for v in vb) or min(vb[2:]) <= 0:
+        return ""
+    shapes = []
+    numeric = {"d", "points", "x", "y", "width", "height", "rx", "ry", "cx", "cy", "r", "x1", "y1", "x2", "y2", "stroke-width"}
+    for s in vector.get("shapes", [])[:100]:
+        if s.get("tag") not in {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}:
+            continue
+        attrs = []
+        for k, v in s.get("attrs", {}).items():
+            v = str(v)
+            if k in numeric and len(v) < 16000 and re.fullmatch(r"[\d\s.,+eEMmLlHhVvCcSsQqTtAaZz-]+", v):
+                attrs.append(f'{k}="{html.escape(v, quote=True)}"')
+            elif k == "transform" and re.fullmatch(r"matrix\([\d\s.,+eE-]+\)", v):
+                attrs.append(f'transform="{v}"')
+            elif k in ("fill", "stroke") and v in ("none", "ink"):
+                attrs.append(f'{k}="{ink if v == "ink" else "none"}"')
+            elif k == "fill-rule" and v in ("nonzero", "evenodd"):
+                attrs.append(f'fill-rule="{v}"')
+        shapes.append(f'<{s["tag"]} {" ".join(attrs)}/>')
+    return (f'<svg x="{p["ax"]}" y="{p["ay"]}" width="{p["w"]}" height="{p["h"]}" '
+            f'viewBox="{" ".join(str(v) for v in vb)}" fill="{ink}">{"".join(shapes)}</svg>') if shapes else ""
 
 
 # ------------------------------------------------------------------ drawing
@@ -55,50 +82,103 @@ def draw(boxes: dict[str, dict], comps: dict[str, list[dict]], height: int, gaps
          title: str = "") -> str:
     """The sketch as SVG (page coordinates, 1440 wide)."""
     h = max(int(height), 1)
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{h}" viewBox="0 0 {WIDTH} {h}">',
-           f'<rect width="{WIDTH}" height="{h}" fill="#ffffff"/>']
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{frame.width()}" height="{h}" viewBox="0 0 {frame.width()} {h}">',
+           f'<rect width="{frame.width()}" height="{h}" fill="#ffffff"/>']
     for sid, box in sorted(boxes.items(), key=lambda kv: kv[1].get("top", 0)):
         bg = box.get("bg") or "#ffffff"
         if not (bg.startswith("#") and len(bg) in (7, 9)):
             bg = "#ffffff"
-        out.append(f'<rect x="{box.get("left", 0)}" y="{box.get("top", 0)}" width="{box.get("width", WIDTH)}" '
+        out.append(f'<rect x="{box.get("left", 0)}" y="{box.get("top", 0)}" width="{box.get("width", frame.width())}" '
                    f'height="{box.get("height", 0)}" fill="{bg[:7]}"/>')
         out.append(f'<text x="8" y="{box.get("top", 0) + 16}" font-family="monospace" font-size="12" '
                    f'fill="{"#ffffff" if _lum(bg) < 0.4 else "#9ca3af"}" opacity="0.7">{html.escape(sid)}</text>')
-    for p in pieces_abs(boxes, comps):
+    # Frames first, then media, then text/controls: a late-discovered card cannot paint over its words.
+    def layer(p):
+        if p["kind"] == "image" and p.get("w", 0) * p.get("h", 0) >= boxes[p["sid"]].get("width", frame.width()) * boxes[p["sid"]].get("height", 0) * 0.5:
+            return 0
+        return 1 if p["kind"] in ("card", "button", "input") else 2 if p["kind"] == "image" else 3
+    for idx, p in enumerate(sorted(pieces_abs(boxes, comps), key=layer)):
         ink, soft, line = ("#e5e7eb", "#4b5563", "#9ca3af") if p["dark"] else ("#374151", "#d1d5db", "#6b7280")
         x, y, w, hh = p["ax"], p["ay"], max(p.get("w", 0), 1), max(p.get("h", 0), 1)
         k = p["kind"]
+        clip = p.get("clip")
+        if clip and (clip["w"] <= 0 or clip["h"] <= 0):
+            continue
+        if clip:
+            out.append(f'<defs><clipPath id="clip-{idx}"><rect x="{x + clip["x"]}" y="{y + clip["y"]}" width="{clip["w"]}" height="{clip["h"]}"/></clipPath></defs><g clip-path="url(#clip-{idx})">')
         if k in ("heading", "text", "link"):
+            if p.get("vector"):
+                vector = _vector(p, ink)
+                if vector:
+                    out.append(vector)
+                    if clip:
+                        out.append('</g>')
+                    continue
             fs = max(p.get("fs") or 16, 8)
             lh = fs * (p.get("lh") or 1.3)
-            lines = max(1, round(hh / lh))
+            lines = p.get("lines") or []
             bar = max(3, fs * (0.6 if k == "heading" else 0.42))
             tw = p.get("tw") or w
-            for n in range(min(lines, 40)):
-                bw = tw if n < lines - 1 or lines == 1 else tw * 0.65
-                by = y + n * lh + (lh - bar) / 2
+            if not lines:  # legacy checkpoints have only a block box: preserve alignment without a fake last line
+                count = min(max(1, round(hh / lh)), 160)
+                offset = (w - tw) / 2 if p.get("align") == "center" else w - tw if p.get("align") in ("right", "end") else p.get("tx", 0)
+                lines = [{"x": offset, "y": n * lh, "w": tw, "h": lh} for n in range(count)]
+            for row in lines:
+                bw = row["w"]
+                by = y + row["y"] + (row["h"] - bar) / 2
                 fill = ink if k == "heading" else line
-                out.append(f'<rect x="{x + (p.get("tx") or 0):.0f}" y="{by:.0f}" width="{bw:.0f}" height="{bar:.0f}" rx="{bar / 2:.0f}" fill="{fill}"/>')
-            if k == "link":
+                out.append(f'<rect x="{x + row["x"]:.1f}" y="{by:.1f}" width="{bw:.1f}" height="{bar:.0f}" rx="{bar / 2:.0f}" fill="{fill}"/>')
+            if k == "link" and p.get("underline"):
                 out.append(f'<rect x="{x}" y="{y + hh - 2}" width="{w}" height="1.5" fill="{line}"/>')
         elif k == "button":
             out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{min(p.get("radius", 8), hh / 2)}" fill="{soft}" stroke="{line}"/>')
-            out.append(f'<rect x="{x + w * 0.25:.0f}" y="{y + hh / 2 - 3:.0f}" width="{w * 0.5:.0f}" height="6" rx="3" fill="{line}"/>')
+            for row in p.get("lines") or [{"x": w * 0.25, "y": hh / 2 - 3, "w": w * 0.5, "h": 6}]:
+                out.append(f'<rect x="{x + row["x"]:.1f}" y="{y + row["y"] + row["h"] / 2 - 3:.1f}" width="{row["w"]:.1f}" height="6" rx="3" fill="{line}"/>')
         elif k == "image":
-            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{p.get("radius", 0)}" fill="{soft}" fill-opacity="0.6" stroke="{line}"/>')
-            out.append(f'<path d="M{x} {y}L{x + w} {y + hh}M{x + w} {y}L{x} {y + hh}" stroke="{line}" stroke-width="1"/>')
+            vector = _vector(p, ink)
+            if vector:
+                out.append(vector)
+                if clip:
+                    out.append('</g>')
+                continue
+            opacity = 0.08 if layer(p) == 0 else 0.6
+            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{p.get("radius", 0)}" fill="{soft}" fill-opacity="{opacity}" stroke="{line}"/>')
+            if p.get("media") == "shape":
+                pass  # the measured radius already draws the badge/round avatar outline
+            elif p.get("media_role") in ("icon", "logo"):
+                label = p["media_role"].upper()
+                out.append(f'<text x="{x + w / 2}" y="{y + hh / 2}" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="{min(12, w / len(label))}" fill="{ink}">{label}</text>')
+            elif layer(p) != 0:
+                out.append(f'<path d="M{x} {y}L{x + w} {y + hh}M{x + w} {y}L{x} {y + hh}" stroke="{line}" stroke-width="1"/>')
         elif k == "card":
-            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{p.get("radius", 0)}" fill="none" stroke="{line}" stroke-dasharray="6 4"/>')
+            shade = round(_lum(p.get("bg")) * 255)
+            neutral = f'#{shade:02x}{shade:02x}{shade:02x}' if p.get("bg") else "none"
+            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{p.get("radius", 0)}" fill="{neutral}" stroke="{line}" stroke-width="{max(1, p.get("border", 0))}"/>')
         elif k == "input":
             out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{p.get("radius", 4)}" fill="none" stroke="{line}" stroke-width="2"/>')
+        if clip:
+            out.append('</g>')
+    for sid, b in boxes.items():
+        for n, layer in enumerate(b.get("sketch_overlays", [])):
+            gid = f'fade-{html.escape(sid, quote=True)}-{n}'
+            start, end = (1, 0) if layer.get("reverse") else (0, 1)
+            axis = f'x1="{start}" x2="{end}" y1="0" y2="0"' if layer.get("horizontal") else f'x1="0" x2="0" y1="{start}" y2="{end}"'
+            stops = []
+            for s in layer.get("stops", []):
+                r, g, blue, a = s["color"]
+                if a == 0:
+                    r, g, blue, _ = next((v["color"] for v in layer["stops"] if v["color"][3] > 0), [255, 255, 255, 1])
+                grey = round(0.2126 * r + 0.7152 * g + 0.0722 * blue)
+                stops.append(f'<stop offset="{s["offset"]}" stop-color="rgb({grey},{grey},{grey})" stop-opacity="{a}"/>')
+            out.append(f'<defs><linearGradient id="{gid}" {axis}>{"".join(stops)}</linearGradient></defs>'
+                       f'<rect x="{b.get("left", 0) + layer["x"]}" y="{b.get("top", 0) + layer["y"]}" width="{layer["w"]}" height="{layer["h"]}" fill="url(#{gid})"/>')
     for g in gaps or []:
         out.append(f'<rect x="{g["x"]}" y="{g["y"]}" width="{g["w"]}" height="{g["h"]}" fill="#ef4444" fill-opacity="0.12" '
                    f'stroke="#ef4444" stroke-width="3" stroke-dasharray="10 6"/>')
         out.append(f'<text x="{g["x"] + 8}" y="{g["y"] + 22}" font-family="sans-serif" font-size="16" font-weight="700" '
                    f'fill="#ef4444">{"đã đo lại" if g.get("filled") else "đọc thiếu"}</text>')
     if title:
-        out.append(f'<text x="{WIDTH - 12}" y="20" text-anchor="end" font-family="sans-serif" font-size="14" fill="#ef4444">{html.escape(title)}</text>')
+        out.append(f'<text x="{frame.width() - 12}" y="20" text-anchor="end" font-family="sans-serif" font-size="14" fill="#ef4444">{html.escape(title)}</text>')
     out.append("</svg>")
     return "\n".join(out)
 
@@ -109,13 +189,13 @@ def occupancy(pieces: list[dict], height: int, pad: int = 1, boxes: dict[str, di
     """Grid cells (col, row) covered by sketched pieces (a cell of slack around each). A card frame and a
     picture filling half its section or more are backgrounds: they do not count as having read what is on them."""
     cells: set[tuple[int, int]] = set()
-    rows, cols = height // CELL + 1, WIDTH // CELL + 1
+    rows, cols = height // CELL + 1, frame.width() // CELL + 1
     for p in pieces:
         if p["kind"] == "card":
             continue
         if p["kind"] == "image" and boxes and p.get("sid") in boxes:
             b = boxes[p["sid"]]
-            if p.get("w", 0) * p.get("h", 0) >= 0.5 * max(1, b.get("width", WIDTH) * b.get("height", 0)):
+            if p.get("w", 0) * p.get("h", 0) >= 0.5 * max(1, b.get("width", frame.width()) * b.get("height", 0)):
                 continue
         x0, y0 = int(p["ax"] // CELL) - pad, int(p["ay"] // CELL) - pad
         x1, y1 = int((p["ax"] + p.get("w", 0)) // CELL) + pad, int((p["ay"] + p.get("h", 0)) // CELL) + pad
@@ -178,41 +258,18 @@ CONTENT_JS = r"""async ({ src, cell, width }) => {
   return { cells: out, height: H };
 }"""
 
+# Gap recovery uses the same detailed extractor as the initial read; never resumes frozen animations.
+from chromaswarm import frame
+from chromaswarm.clone.components import COMPONENTS_JS
+
 REGION_JS = r"""({ rects, limit }) => {
-  // Pieces inside the given page rectangles, with every animation paused (moving tracks stand still).
-  for (const a of document.getAnimations()) { try { a.pause(); } catch (e) {} }
-  const sy = scrollY, out = [];
-  const hex = c => { const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(c || ""); if (!m || (m[4] !== undefined && +m[4] < 0.05)) return null;
-    return "#" + [m[1], m[2], m[3]].map(v => Math.round(+v).toString(16).padStart(2, "0")).join(""); };
-  const inRect = (r, R) => { const ix = Math.max(0, Math.min(r.right, R.x + R.w) - Math.max(r.left, R.x));
-    const iy = Math.max(0, Math.min(r.bottom + sy, R.y + R.h) - Math.max(r.top + sy, R.y)); return ix * iy >= 0.5 * r.width * r.height; };
-  for (const el of document.querySelectorAll("img, svg, video, canvas, picture, h1, h2, h3, h4, h5, h6, p, li, a, button, span, div, input")) {
-    if (out.length >= limit) break;
-    if (el.tagName !== "svg" && el.closest("svg")) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width < 8 || r.height < 8 || !el.checkVisibility({ opacityProperty: true })) continue;
-    if (!rects.some(R => inRect(r, R))) continue;
-    const cs = getComputedStyle(el), tag = el.tagName;
-    const media = /^(IMG|SVG|VIDEO|CANVAS|PICTURE)$/i.test(tag) || (cs.backgroundImage.includes("url(") && r.width >= 40);
-    const own = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length >= 2);
-    let kind = null;
-    if (media && r.width >= 24 && r.height >= 24) kind = "image";
-    else if (tag === "BUTTON" || el.getAttribute("role") === "button") kind = "button";
-    else if (tag === "A" && own) kind = "link";
-    else if (tag === "INPUT") kind = "input";
-    else if (/^H[1-6]$/.test(tag) && own) kind = "heading";
-    else if (own && (el.innerText || "").trim().length >= 2) kind = "text";
-    if (!kind) continue;
-    if (kind !== "image" && el.closest("button, a") && el.closest("button, a") !== el) continue;
-    out.push({ kind, ax: Math.round(r.left), ay: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height),
-               fs: parseFloat(cs.fontSize) || 16, fw: parseFloat(cs.fontWeight) || 400,
-               lh: (parseFloat(cs.lineHeight) || 0) / (parseFloat(cs.fontSize) || 16), color: hex(cs.color) || "#000000",
-               bg: hex(cs.backgroundColor), radius: Math.round(parseFloat(cs.borderTopLeftRadius) || 0),
-               chars: kind === "image" ? 0 : (el.innerText || "").trim().length, level: /^H([1-6])$/.test(tag) ? +tag[1] : 0,
-               media: kind === "image" ? tag.toLowerCase() : "" });
-  }
-  for (const a of document.getAnimations()) { try { a.play(); } catch (e) {} }
-  return out;
+  const read = """ + COMPONENTS_JS + r""";
+  const data = read({boxes:[{key:'page',left:0,top:0,width:innerWidth,height:document.documentElement.scrollHeight}],built:false,limit:2000});
+  return (data.comps.page || []).filter(p => rects.some(R => {
+    const ix=Math.max(0,Math.min(p.x+p.w,R.x+R.w)-Math.max(p.x,R.x));
+    const iy=Math.max(0,Math.min(p.y+p.h,R.y+R.h)-Math.max(p.y,R.y));
+    return ix*iy>=0.5*p.w*p.h;
+  })).slice(0,limit).map(p => ({...p,ax:p.x,ay:p.y}));
 }"""
 
 
@@ -320,7 +377,7 @@ async def describe_gaps(page, gaps: list[dict], vision) -> list[tuple[dict, dict
                 crop = await page.screenshot(type="jpeg", quality=75, full_page=True,
                                              clip={"x": g["x"], "y": g["y"], "width": g["w"], "height": g["h"]})
                 raw = await asyncio.to_thread(vision.complete_json, VISION_SYSTEM,
-                                              f"The crop is {g['w']}x{g['h']} px of a 1440px-wide page.",
+                                              f"The crop is {g['w']}x{g['h']} px of a {frame.width()}px-wide page.",
                                               [_data_url(crop, "image/jpeg")], 400)
                 seen = parse_vision(raw)
             except Exception:  # noqa: BLE001 — no answer = a placeholder block
@@ -338,22 +395,95 @@ def _data_url(data: bytes, mime: str) -> str:
 async def _pairs(page, left_src: str, right_svg: str, height: int, out_dir: Path, prefix: str,
                  labels: tuple[str, str]) -> list[str]:
     """Left image | right sketch, one JPEG per 900px screen."""
-    doc = (f'<html><body style="margin:0;background:#fff;width:{WIDTH * 2 + 24}px">'
+    doc = (f'<html><body style="margin:0;background:#fff;width:{frame.width() * 2 + 24}px">'
            f'<div style="display:flex;gap:24px;align-items:flex-start">'
-           f'<div style="position:relative;width:{WIDTH}px"><img src="{left_src}" style="display:block;width:{WIDTH}px"/>'
+           f'<div style="position:relative;width:{frame.width()}px"><img src="{left_src}" style="display:block;width:{frame.width()}px"/>'
            f'<div style="position:absolute;top:8px;left:8px;background:#111;color:#fff;font:600 16px sans-serif;padding:4px 10px;border-radius:6px">{labels[0]}</div></div>'
-           f'<div style="position:relative;width:{WIDTH}px">{right_svg}'
+           f'<div style="position:relative;width:{frame.width()}px">{right_svg}'
            f'<div style="position:absolute;top:8px;left:8px;background:#111;color:#fff;font:600 16px sans-serif;padding:4px 10px;border-radius:6px">{labels[1]}</div></div>'
            f'</div></body></html>')
-    await page.set_viewport_size({"width": WIDTH * 2 + 24, "height": SCREEN_H})
+    await page.set_viewport_size({"width": frame.width() * 2 + 24, "height": frame.height()})
     await page.set_content(doc, wait_until="load")
     names = []
-    for k, y in enumerate(range(0, min(height, SCREEN_H * 14), SCREEN_H)):
+    for k, y in enumerate(range(0, min(height, frame.height() * 14), frame.height())):
         name = f"{prefix}-{k + 1:02d}.jpg"
         await page.screenshot(path=str(out_dir / name), type="jpeg", quality=72, full_page=True,
-                              clip={"x": 0, "y": y, "width": WIDTH * 2 + 24, "height": min(SCREEN_H, height - y)})
+                              clip={"x": 0, "y": y, "width": frame.width() * 2 + 24, "height": min(frame.height(), height - y)})
         names.append(name)
     return names
+
+
+async def section_previews(page, shot: bytes, svg: str, boxes: dict[str, dict], height: int,
+                           out_dir: Path) -> list[dict]:
+    """Independent, full-width assets per measured section. Never cut a section at viewport boundaries."""
+    crops = []
+    for sid, b in boxes.items():
+        top = max(0, int(b.get("top", 0)))
+        h = min(int(b.get("height", 0)), height - top)
+        if h > 0:
+            crops.append({"id": sid, "top": top, "height": h, "width": frame.width()})
+    images = await page.evaluate(r"""async ({source, sketch, crops, width}) => {
+      const load = src => new Promise((resolve,reject) => {const i=new Image(); i.onload=()=>resolve(i); i.onerror=reject; i.src=src;});
+      const [a,b]=await Promise.all([load(source),load(sketch)]);
+      return crops.map(c => {
+        const render = img => {
+          const canvas=document.createElement('canvas'); canvas.width=width; canvas.height=c.height;
+          const ctx=canvas.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,width,c.height);
+          const scale=img.naturalWidth/width;
+          ctx.drawImage(img,0,c.top*scale,img.naturalWidth,c.height*scale,0,0,width,c.height);
+          return canvas.toDataURL('image/jpeg',0.88).split(',')[1];
+        };
+        return {source:render(a),sketch:render(b)};
+      });
+    }""", {"source": _data_url(shot, "image/jpeg"), "sketch": _data_url(svg.encode(), "image/svg+xml"), "crops": crops, "width": frame.width()})
+    for i, (crop, imgs) in enumerate(zip(crops, images), 1):
+        for key, prefix in (("source", "source"), ("sketch", "outline")):
+            name = f"{prefix}-{i:02d}.jpg"
+            (out_dir / name).write_bytes(base64.b64decode(imgs[key]))
+            crop[key] = name
+    return crops
+
+
+async def trace_marks(page, shot: bytes, boxes: dict[str, dict], comps: dict[str, list[dict]]) -> None:
+    """Raster logos and oversized display type need a silhouette, not an X or a page-wide pill.
+
+    Derive neutral geometry from the already captured screenshot. No image URL or source text is stored.
+    This is only for reference sketch marks; ordinary photos remain crossed boxes.
+    """
+    marks = [p for p in pieces_abs(boxes, comps) if not p.get("vector") and p.get("media") != "shape"
+             and ((p["kind"] == "image" and p.get("media_role") in ("logo", "icon"))
+                  or (p["kind"] in ("heading", "text") and p.get("fs", 0) >= 96))
+             and 8 <= p.get("w", 0) <= frame.width() and 8 <= p.get("h", 0) <= frame.height()]
+    vectors = await page.evaluate(r"""async ({src,marks,width}) => {
+      const img=await new Promise(ok=>{const i=new Image();i.onload=()=>ok(i);i.src=src;});
+      return marks.map(p=>{
+        const scale=Math.min(1,1000/p.w),w=Math.max(1,Math.round(p.w*scale)),h=Math.max(1,Math.round(p.h*scale));
+        const c=document.createElement('canvas');c.width=w;c.height=h;
+        const ctx=c.getContext('2d',{willReadFrequently:true}),ratio=img.naturalWidth/width;
+        ctx.drawImage(img,p.ax*ratio,p.ay*ratio,p.w*ratio,p.h*ratio,0,0,w,h);
+        const pixels=ctx.getImageData(0,0,w,h).data,lum=[];
+        for(let i=0;i<pixels.length;i+=4) lum.push(.2126*pixels[i]+.7152*pixels[i+1]+.0722*pixels[i+2]);
+        const sorted=[...lum].sort((a,b)=>a-b),low=sorted[Math.floor(sorted.length*.01)],high=sorted[Math.floor(sorted.length*.99)];
+        if(high-low<8)return null;
+        const middle=(high+low)/2,dark=sorted[Math.floor(sorted.length/2)]>middle,paths=[];
+        let path='';
+        for(let y=0;y<h;y++)for(let x=0;x<w;){
+          const ink=v=>dark?v<middle:v>middle;
+          if(!ink(lum[y*w+x])){x++;continue;}
+          const start=x;while(x<w && ink(lum[y*w+x]))x++;
+          path+=`M${start} ${y}h${x-start}v1h${start-x}z`;
+          if(path.length>12000){paths.push(path);path='';}
+        }
+        if(path)paths.push(path);
+        return {viewBox:[0,0,w,h],shapes:paths.slice(0,100).map(d=>({tag:'path',attrs:{d,fill:'ink'}}))};
+      });
+    }""", {"src": _data_url(shot, "image/jpeg"), "marks": marks, "width": frame.width()}) if marks else []
+    for mark, vector in zip(marks, vectors):
+        if vector:
+            target = next((c for c in comps[mark["sid"]] if c.get("i") == mark.get("i") and c.get("kind") == mark["kind"]
+                           and c.get("x") == mark.get("x") and c.get("y") == mark.get("y")), None)
+            if target is not None:
+                target["vector"] = vector
 
 
 async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[dict]], out_dir: Path,
@@ -363,25 +493,38 @@ async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[
     from playwright.async_api import async_playwright
 
     from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
+    from chromaswarm.clone.components import measure_reference
     out_dir.mkdir(parents=True, exist_ok=True)
     comps = {k: [dict(c) for c in v] for k, v in comps.items()}
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         try:
-            page = await browser.new_page(viewport={"width": WIDTH, "height": SCREEN_H})
+            page = await browser.new_page(viewport={"width": frame.width(), "height": frame.height()})
             await goto_ready(page, url)
             total = await page.evaluate("document.documentElement.scrollHeight")
-            for y in range(0, total, SCREEN_H // 2):  # lazy content in, then back to the top
+            for y in range(0, total, frame.height() // 2):  # lazy content in, then back to the top
                 await page.evaluate(f"window.scrollTo({{top: {y}, behavior: 'instant'}})")
                 await page.wait_for_timeout(120)
             await page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
             await page.wait_for_timeout(600)
-            # Fixed bars would repeat on every screen of a full-page shot: drop them out of the flow for the shot.
+            # Freeze motion before both measurement and capture, so card tracks cannot move between them.
             await page.add_style_tag(content="*{animation-play-state:paused!important}")
+            await page.evaluate("() => document.getAnimations().forEach(a => a.pause())")
+            measured = await measure_reference(page, [{"key": sid, **box} for sid, box in boxes.items()])
+            for sid, items in measured["comps"].items():
+                if not items:
+                    continue
+                # measure_reference may widen a box; keep the caller's coordinate system intact.
+                origin = measured["boxes"][sid]
+                if origin.get("sketch_overlays"):
+                    boxes[sid] = {**boxes[sid], "sketch_overlays": [{**o, "x": o["x"] + origin["left"] - boxes[sid].get("left", 0)} for o in origin["sketch_overlays"]]}
+                comps[sid] = [{**c, "x": round(c["x"] + origin["left"] - boxes[sid].get("left", 0)),
+                               "y": round(c["y"] + origin["top"] - boxes[sid].get("top", 0))} for c in items]
             shot = await page.screenshot(full_page=True, type="jpeg", quality=70)
             (out_dir / "reference.jpg").write_bytes(shot)
             work = await browser.new_page()
-            found_px = await work.evaluate(CONTENT_JS, {"src": _data_url(shot, "image/jpeg"), "cell": CELL, "width": WIDTH})
+            await trace_marks(work, shot, boxes, comps)
+            found_px = await work.evaluate(CONTENT_JS, {"src": _data_url(shot, "image/jpeg"), "cell": CELL, "width": frame.width()})
             height = int(found_px["height"])
             content = {(c, r) for c, r in found_px["cells"]}
             before, missing = coverage(content, occupancy(pieces_abs(boxes, comps), height, boxes=boxes))
@@ -406,15 +549,18 @@ async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[
             for g in gaps:
                 g["filled"] = not any(_iou({"ax": g["x"], "ay": g["y"], "w": g["w"], "h": g["h"]},
                                            {"ax": r["x"], "ay": r["y"], "w": r["w"], "h": r["h"]}) > 0.3 for r in left)
-            svg = draw(boxes, comps, height, gaps=gaps, title=f"Chroma đọc được {after:g}% trang")
+            # Only substantive unresolved gaps belong on the final drawing; recovered regions and
+            # one-cell section-edge differences must not obscure the components being reviewed.
+            svg = draw(boxes, comps, height, gaps=[g for g in left if g["w"] >= 48 and g["h"] >= 48])
             (out_dir / "sketch.svg").write_text(svg, encoding="utf-8")
-            pairs = await _pairs(work, _data_url(shot, "image/jpeg"), svg, height, out_dir, "ref",
-                                 ("Trang mẫu (ảnh chụp)", "Sketch từ những gì Chroma đọc được"))
+            previews = await section_previews(work, shot, svg, boxes, height, out_dir)
         finally:
             await browser.close()
-    return {"coverage_before": before, "coverage": after, "gaps": len(gaps), "remeasured": added, "described": described,
-            "gaps_left": [{k: g[k] for k in ("x", "y", "w", "h")} for g in left[:12]],
-            "pairs": pairs, "height": height, "components": comps}
+    result = {"coverage_before": before, "coverage": after, "gaps": len(gaps), "remeasured": added, "described": described,
+              "gaps_left": [{k: g[k] for k in ("x", "y", "w", "h")} for g in left[:12]],
+              "section_previews": previews, "pairs": [], "height": height}
+    (out_dir / "manifest.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return {**result, "components": comps, "boxes": boxes}
 
 
 # ------------------------------------------------------------------ the B10 check
@@ -477,7 +623,7 @@ def shot_with_frames(shot_src: str, width: int, height: int, frames: list[dict],
 
 
 async def content_cells(page, shot: bytes) -> tuple[set[tuple[int, int]], int]:
-    found = await page.evaluate(CONTENT_JS, {"src": _data_url(shot, "image/jpeg"), "cell": CELL, "width": WIDTH})
+    found = await page.evaluate(CONTENT_JS, {"src": _data_url(shot, "image/jpeg"), "cell": CELL, "width": frame.width()})
     return {(c, r) for c, r in found["cells"]}, int(found["height"])
 
 

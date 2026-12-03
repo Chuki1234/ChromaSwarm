@@ -547,7 +547,7 @@ def _build_copy(state: PipelineState) -> PageCopy:
         en = copy_en(state.domain, brand)
         copy = copy.model_copy(update={**en, "lang": lang, "nav_links": nav_links(state, en["nav"])})
     clone = state.clone
-    if state.selected_page == "clone" and clone and clone.owned and clone.content:
+    if state.selected_page == "clone" and clone and clone.content:
         return with_attachment_media(owned_clone_copy(copy, clone.content), state.attachments)
     # A Clone never adds pictures the reference did not have: its picture slots stay exact-size skeletons
     # (the Art placeholder) until the user brings their own (B4 uploads).
@@ -570,11 +570,6 @@ def _build_copy(state: PipelineState) -> PageCopy:
         copy = apply_written_copy(copy, state.page_copy)
         if real and state.selected_page != "clone":  # the user's own list, numbers and words always win
             copy = apply_real(copy, real, written=True)
-    if state.selected_page == "clone" and clone and not clone.owned:
-        # Structure clone: the page is a template for the user's own words. The lines a visitor reads
-        # first are clear placeholders (never the reference's text, never a name guessed from the prompt).
-        copy = copy.model_copy(update=CLONE_PLACEHOLDERS if lang == "vi" else CLONE_PLACEHOLDERS_EN)
-        copy = user_clone_content(copy, clone.user_texts, clone.user_images)
     copy = with_attachment_media(copy, state.attachments)
     # the licence of a Creative Commons photo asks for its author: last, so no rewritten copy can drop it
     shown = {str(u).split("?")[0] for u in [*copy.images, *(i.image for i in copy.items if i.image)]}

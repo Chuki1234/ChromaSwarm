@@ -48,6 +48,7 @@ from chromaswarm.developer.template import app_dir_for, template_zip
 from chromaswarm.clone.preview import page_preview
 from chromaswarm.clone.viewer import PageViewer, app_dir, page_link
 from chromaswarm.playwright_engine.style_dna_scraper import scrape_url
+from chromaswarm.playwright_engine.user_browser import user_browser
 from chromaswarm.state_machine.graph import SERDE, Deps, PipelineRunner, handover_options
 from chromaswarm.state_machine.pipeline_state import BuildMode, GateError, Step, tools_for
 
@@ -62,7 +63,8 @@ WORKSPACES = Path(__file__).resolve().parents[2] / "workspaces"
 
 
 def build_runtime(env: dict[str, str] | None = None) -> LocalBuildRuntime | None:
-    """B8-B10 run by default; CHROMASWARM_BUILD=0 stops after B7, CHROMASWARM_HEADED=0 hides the browser."""
+    """B8-B10 run by default; CHROMASWARM_BUILD=0 stops after B7, CHROMASWARM_HEADED=0 hides the browser.
+    A visible build runs in a tab of the user's own browser (CHROMASWARM_BROWSER, playwright_engine/user_browser.py)."""
     env = dict(os.environ if env is None else env)
     if env.get("CHROMASWARM_BUILD", "1") == "0":
         return None
@@ -79,6 +81,7 @@ async def lifespan(_: FastAPI):
     await viewer.stop_all()
     if build:
         await build.close_all()  # never leave `next dev` processes behind
+    await user_browser.close()  # let go of the user's browser
     await runner.close()
 
 
@@ -244,19 +247,19 @@ def uploaded_file(session_id: str, name: str) -> FileResponse:
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
 
 
-_SAFE_SKETCH = re.compile(r"^(ref|built|shot|fbuilt|fshot)-\d{2}\.jpg$")
+_SAFE_SKETCH = re.compile(r"^(?:(ref|built|shot|fbuilt|fshot|source|outline)-\d{2,3}\.jpg|manifest\.json)$")
 
 
 @app.get("/sessions/{session_id}/sketch/{name}")
 def sketch_shot(session_id: str, name: str) -> Response:
-    """Clone sketch step: reference screenshot | sketch of what was read (B2), or reference sketch | rebuild
-    sketch (B10), one screen per image."""
+    """Separate section screenshots/sketches and their manifest; legacy B10 comparisons stay readable."""
     if not uploads.SAFE_SESSION.match(session_id) or not _SAFE_SKETCH.match(name):
         raise HTTPException(status_code=404, detail="Không có ảnh này.")
     path = WORKSPACES / session_id / "artifacts" / "sketch" / name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Không có ảnh này.")
-    return Response(path.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(path.read_bytes(), media_type="application/json" if name == "manifest.json" else "image/jpeg",
+                    headers={"Cache-Control": "no-store"})
 
 
 @app.get("/sessions/{session_id}/page")

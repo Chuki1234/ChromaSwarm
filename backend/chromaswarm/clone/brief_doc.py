@@ -128,7 +128,7 @@ def build_brief(clone, domain: str, spec=None) -> str:
     out = [f"# CLONE_BRIEF.md — chuẩn bị dữ liệu cho đội thi công", "",
            f"- Trang mẫu: {clone.url}", f"- Tiêu đề trang: {clone.title or '—'} · ngôn ngữ: {clone.lang or '—'}",
            "- Mọi số liệu dưới đây là **đo được** (vị trí, kích thước, style, thời gian, nơi nút dẫn tới); "
-           "không chép chữ, hình hay thương hiệu của trang.", ""]
+           "giữ nội dung, hình ảnh, logo và tài nguyên đọc được của trang nguồn.", ""]
 
     # 1. page + concept
     out += ["## 1. Trang này là gì", *_concept(clone, domain, sections, controls), ""]

@@ -122,3 +122,20 @@ chính cho cấu trúc chatbox; giữ màu sáng, xanh emerald và font của Ch
   (qwen3.8-flash): 5 nguồn, nội dung đúng.
 - Luồng mới còn kiểm tra menu bằng Enter/ArrowDown/Escape, focus trở về dấu cộng,
   mở native chooser cho ảnh/tài liệu/video, menu trên cảm ứng và ảnh chụp ở cả hai mode.
+
+### Clone sketch review: separate section assets
+
+`studio/src/components/sketch-card.tsx` replaces the old horizontally scrolling strip of combined
+900px screens. It uses the existing shadcn Card, Button, Label and NativeSelect. A labelled native
+section selector and keyboard-accessible previous/next buttons show two independent figures:
+source screenshot and measured sketch. Each uses its measured width/height with `h-auto`; it is
+never cropped to a thumbnail height. The figures stack on mobile, sit beside each other on desktop,
+and open their individual full-resolution files. Image loading failures have a visible status.
+
+B2 returns `section_previews` (`id`, `name`, `top`, `width`, `height`, `source`, `sketch`). The backend
+writes `source-NN.jpg`, `outline-NN.jpg` and `manifest.json` under the session's sketch artifacts.
+Saved legacy chats try that manifest before falling back to their original combined comparisons;
+existing B10/last-stage comparisons continue to work. Regenerating local derived assets does not
+change the saved graph checkpoint. Tests: `backend/tests/test_clone_sketch.py` (measuring, SVG,
+section dimensions, API) and `test_clone_sketch_e2e.py` (isolated transport, real Studio, keyboard,
+reload, 320/768/1024/1440px).

@@ -15,6 +15,7 @@ items, per section, with every item that differs in words ("Tiêu đề h1 (96, 
 
 from __future__ import annotations
 
+from chromaswarm.clone.brief_doc import _spacing
 from chromaswarm.clone.components import KIND_LABEL, Comp, comps, match
 from chromaswarm.engines.color import parse_css_color
 
@@ -60,14 +61,6 @@ def _token(design: dict, kind: str, name: str | None) -> dict:
     return (design.get(kind) or {}).get(name or "", {}) if name else {}
 
 
-def _padding(cs: list[Comp], height: float, width: float = 1440) -> tuple[float | None, float | None]:
-    real = [c for c in cs if c.kind in ("heading", "text", "button", "link", "image", "input")
-            and not (c.kind == "image" and height and c.w * c.h >= 0.5 * width * height)]  # a background, not content
-    if not real:
-        return None, None
-    return min(c.y for c in real), max(0.0, height - max(c.y + c.h for c in real)) if height else None
-
-
 def check(design: dict, built: dict[str, list[dict]], built_boxes: dict[str, dict],
           effects_missing: dict[str, list[str]] | None = None, skipped: set[str] | None = None) -> dict:
     """Item-by-item conformance of the rebuild (`built`: measured components per section, section-relative)
@@ -91,7 +84,9 @@ def check(design: dict, built: dict[str, list[dict]], built_boxes: dict[str, dic
                 ok = abs(hb - ha) <= max(48.0, ha * 0.10)
                 items.append(("Chiều cao section", ok, "" if ok else f"{ha:.0f}→{hb:.0f}px"))
             mine = comps(built.get(sid, []))
-            top, bottom = _padding(mine, hb)
+            # Measured as DESIGN.md measured the reference's (same pieces, same rule), or a page differs from itself.
+            space = _spacing(built.get(sid, []), bb)
+            top, bottom = space.get("top"), space.get("bottom")
             for label, want, got in (("Đệm trên", s["padding"].get("top"), top), ("Đệm dưới", s["padding"].get("bottom"), bottom)):
                 if want is not None and got is not None:
                     ok = abs(got - want) <= 16

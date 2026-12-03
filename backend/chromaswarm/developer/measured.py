@@ -19,6 +19,7 @@ import re
 import itertools
 import urllib.parse
 
+from chromaswarm import frame
 from chromaswarm.agents.planner import Section
 from chromaswarm.clone.components import Comp, comps
 from chromaswarm.clone.layout import Node, build_tree
@@ -439,7 +440,7 @@ class _Render:
     def covers(self, c: Comp) -> bool:
         """The picture covers the whole section on the reference (a background texture / photo)."""
         box = self.s.layout_box or {}
-        return c.w >= 0.9 * float(box.get("width") or 1440) and c.h >= 0.8 * float(box.get("height") or 1)
+        return c.w >= 0.9 * float(box.get("width") or frame.width()) and c.h >= 0.8 * float(box.get("height") or 1)
 
     def picture_label(self, c: Comp) -> str | None:
         """None: use the user's photo (Art). Otherwise the skeleton's label (`SLOT` = keep the room only: a
@@ -618,7 +619,7 @@ def parent_inner_w(p: Node) -> float:
 def render_measured(section: Section, copy: PageCopy, js) -> tuple[str, str] | None:
     """(inner JSX, CSS) for the section, or None when its layout cannot be rebuilt."""
     box = section.layout_box or {}
-    width = float(box.get("width") or 1440)
+    width = float(box.get("width") or frame.width())
     height = float(box.get("height") or 0)
     pieces = drop_faint_type(drop_picture_labels(comps(section.layout), width, height, bool(copy.images)))
     tree = build_tree(pieces, width)
@@ -631,8 +632,8 @@ def render_measured(section: Section, copy: PageCopy, js) -> tuple[str, str] | N
     sel = r.sel
     paint_jsx, paint_css = paint_layers(section, sel)
     jsx = paint_jsx + jsx
-    left = tree.x0 / 1440 * 100
-    right = max(0.0, (width - tree.x1)) / 1440 * 100
+    left = tree.x0 / frame.width() * 100
+    right = max(0.0, (width - tree.x1)) / frame.width() * 100
     top, bottom = round(tree.y0), round(max(0.0, height - tree.y1)) if height else 64
     # A dark band (or a light one on a dark page): everything inside takes its colours from the band.
     band_css = (f"""{sel}.s-band .muted {{ color: color-mix(in oklch, currentColor 78%, transparent); }}
@@ -713,7 +714,7 @@ def paint_layers(section: Section, sel: str) -> tuple[str, str]:
         bg = layer.get("css", "")
         if not bg or any(ch in bg for ch in "{};<>") or "url(" in bg:
             continue  # gradients only: never a picture file
-        decl = [f"left: {layer['x'] / 1440 * 100:.2f}%", f"top: {round(layer['y'])}px", f"width: {layer['w'] / 1440 * 100:.2f}%",
+        decl = [f"left: {layer['x'] / frame.width() * 100:.2f}%", f"top: {round(layer['y'])}px", f"width: {layer['w'] / frame.width() * 100:.2f}%",
                 f"height: {round(layer['h'])}px", f"background: {bg}"]
         for prop, key in (("filter", "blur"), ("transform", "tf")):
             v = layer.get(key) or ""
@@ -736,7 +737,7 @@ def paint_layers(section: Section, sel: str) -> tuple[str, str]:
 def measured_interactive(section: Section, has_photos: bool = False) -> list[tuple[str, str, str]]:
     """The controls a measured section will have (for PLAN.md): (id, role, behaviour)."""
     box = section.layout_box or {}
-    width, height = float(box.get("width") or 1440), float(box.get("height") or 0)
+    width, height = float(box.get("width") or frame.width()), float(box.get("height") or 0)
     tree = build_tree(drop_faint_type(drop_picture_labels(comps(section.layout), width, height, has_photos)), width)
     if tree is None:
         return []

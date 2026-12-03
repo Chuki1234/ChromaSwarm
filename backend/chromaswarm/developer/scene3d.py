@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 
+from chromaswarm import frame
 from chromaswarm.agents.planner import Section
 from chromaswarm.developer.nextjs import WorkspaceFile
 
@@ -105,8 +106,8 @@ def layers(section: Section, sel: str) -> tuple[str, str, str]:
             css.append(f"{sel} .m3d-{k} {{ border: 2px dashed color-mix(in oklch, {colour} 55%, #808080); "
                        f"background: linear-gradient(135deg, color-mix(in oklch, {colour} 24%, transparent), "
                        f"color-mix(in oklch, {colour} 8%, transparent)); }}")
-        place = (f"position: {'fixed' if m.get('fixed') else 'absolute'}; left: {x / 1440 * 100:.3f}%; top: {y}px; "
-                 f"width: {w / 1440 * 100:.3f}%; height: {h}px; margin: 0; z-index: {-1 if m.get('behind') else 1};")
+        place = (f"position: {'fixed' if m.get('fixed') else 'absolute'}; left: {x / frame.width() * 100:.3f}%; top: {y}px; "
+                 f"width: {w / frame.width() * 100:.3f}%; height: {h}px; margin: 0; z-index: {-1 if m.get('behind') else 1};")
         css.append(f"@media (min-width: 1200px) {{ {sel} .m3d-{k} {{ {place} }} }}")
         if m.get("behind"):
             css.append(f"@media (max-width: 1199px) {{ {sel} .m3d-{k} {{ position: absolute; inset: 0; width: auto; height: auto; "

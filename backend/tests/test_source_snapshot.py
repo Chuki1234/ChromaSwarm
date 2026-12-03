@@ -1,0 +1,295 @@
+"""Clone: the saved original page (clone/source.py) runs again inside the rebuilt app.
+
+A small single-page app: its script draws the page into #root, imports a chunk next to it and a second one
+by a path it puts together at run time (as Vite's preload helper does), all under the site's own /assets/.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+from playwright.async_api import async_playwright
+
+from chromaswarm.build import runtime as runtime_module
+from chromaswarm.build.runtime import LocalBuildRuntime
+from chromaswarm.clone import components as cmp
+from chromaswarm.qa.master import QaFailure, QaReport, QaTest
+from chromaswarm.clone.source import capture_linked, capture_source, linked_targets, local_url, root_path
+
+SITE = {
+    "index.html": """<!doctype html><html><head><meta charset=utf-8><title>App</title>
+<script type="module" crossorigin src="/assets/index.js"></script>
+<link rel="manifest" href="/manifest.json"><link rel="icon" href="/assets/gone.png"></head><body style="margin:0"><div id="root"></div></body></html>""",
+    "assets/index.js": """import { section } from "./chunk.js";
+const root = document.getElementById("root");
+const names = ["Đầu trang", "Giữa trang", "Cuối trang"];
+const draw = () => root.replaceChildren(...names.map((n, i) => section(n, 300 + i * 100)));
+draw();
+const base = "/";
+import(base + "assets/words.js").then(w => { names[0] = w.title; setTimeout(draw, 300); });
+""",
+    "assets/chunk.js": """export function section(text, height) {
+  const e = document.createElement("section"); e.style.height = height + "px"; e.textContent = text; return e; }""",
+    "assets/words.js": 'export const title = "Tiêu đề từ tệp";',
+    "manifest.json": '{"icons": [{"src": "/assets/icon.svg"}], "screenshots": [{"src": "assets/shot.svg"}]}',
+    "assets/icon.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    "assets/shot.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+}
+BOXES = {"hero": {"top": 0, "left": 0, "width": 1440, "height": 300},
+         "features": {"top": 300, "left": 0, "width": 1440, "height": 400},
+         "footer": {"top": 700, "left": 0, "width": 1440, "height": 500}}
+
+
+def serve(folder):
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(folder)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}/"
+
+
+def test_a_file_keeps_its_own_address_only_when_the_rebuilt_app_can_serve_it():
+    page = "https://a.test/"
+    assert root_path("https://a.test/assets/x-Ab1.js", page) == "assets/x-Ab1.js"
+    for url in ("https://cdn.test/assets/x.js", "https://a.test/img?w=2", "https://a.test/_next/static/x.js",
+                "https://a.test/api/data", "https://a.test/", "https://a.test/a/%2e%2e/x.js", "https://a.test/reference/x.js"):
+        assert root_path(url, page) is None, url
+    assert local_url("root/assets/x.js") == "/assets/x.js" and local_url("assets/ab/x.js") == "/reference/assets/ab/x.js"
+
+
+def test_the_saved_app_runs_again_and_its_sections_stay_marked(tmp_path):
+    for name, text in SITE.items():
+        (tmp_path / "site" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "site" / name).write_text(text, encoding="utf-8")
+    runtime = LocalBuildRuntime(tmp_path / "ws", headed=False)
+    out = tmp_path / "ws" / "s1" / "artifacts" / "source"
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page(viewport={"width": 1440, "height": 900})
+            original, url = serve(tmp_path / "site")
+            await page.goto(url, wait_until="networkidle")
+            await page.wait_for_timeout(800)
+            snapshot = await capture_source(page, out, BOXES)
+            original.shutdown()  # the rebuilt page must not need the original any more
+
+            runtime.use_source_snapshot("s1", snapshot, ["hero", "features", "footer"])
+            public = runtime._s("s1").workspace.root / "public"
+            # what only a visible browser asks for is saved too; a link the original cannot serve is dropped
+            for name in ("manifest.json", "assets/icon.svg", "assets/shot.svg"):
+                assert (public / name).is_file(), name
+            assert "gone.png" not in (public / "reference/index.html").read_text()
+            assert runtime._s("s1").source_missing <= {"/assets/gone.png", "/favicon.ico"}
+            assert (public / "assets/index.js").read_text() == SITE["assets/index.js"]  # as written, where it was
+            # what app/route.ts does: the saved document at "/", every other file from public/
+            (public / "index.html").write_text((public / "reference/index.html").read_text(), encoding="utf-8")
+            rebuilt, url = serve(public)
+            page = await browser.new_page(viewport={"width": 1440, "height": 900})
+            failed, errors = [], []
+            page.on("response", lambda r: failed.append(r.url) if r.status >= 400 and not r.url.endswith("favicon.ico") else None)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.goto(url, wait_until="networkidle")
+            await page.wait_for_timeout(1500)  # the app has redrawn itself twice
+            s = runtime._s("s1")
+            s.page = page
+            await runtime._sections_drawn(s)
+            found = await page.evaluate(
+                "() => [...document.querySelectorAll('[data-swarm-section]')].map(e => [e.dataset.swarmSection, e.textContent])")
+            await page.set_viewport_size({"width": 375, "height": 800})
+            kept = await page.locator("[data-swarm-section]").count()
+            rebuilt.shutdown()
+            await browser.close()
+            return failed, errors, found, kept
+
+    failed, errors, found, kept = asyncio.run(run())
+    assert not failed and not errors, (failed, errors)
+    assert found == [["hero", "Tiêu đề từ tệp"], ["features", "Giữa trang"], ["footer", "Cuối trang"]]
+    assert kept == 3
+
+
+def finding(rule, detail, width=None, selector="a", heal="a { color: red }"):
+    return QaFailure(test=3, rule=rule, selector=selector, detail=detail, viewport=width, heal=heal)
+
+
+def test_only_what_the_copy_adds_to_the_originals_findings_counts():
+    original = QaReport(tests=[QaTest(test=3, name="b", checked=4, failures=[
+        finding("tap-target", "vùng bấm “EN” 83×36px", 375, "#a1"), finding("shadow", "bóng đổ nặng (blur 32px)")])])
+    copy = QaReport(tests=[QaTest(test=3, name="b", checked=4, failures=[
+        finding("tap-target", "vùng bấm “EN” 82×36px", 375, "#zz"),  # the same, measured again
+        finding("shadow", "bóng đổ nặng (blur 35px)"),
+        finding("shadow", "bóng đổ nặng (blur 20px)"),  # one more than the original has
+        finding("tap-target", "vùng bấm “Gửi” 20×20px", 375),
+        finding("tap-target", "vùng bấm “EN” 83×36px", 768)])])
+    judged = copy.against(original)
+    assert [f.detail for f in judged.failures] == ["bóng đổ nặng (blur 20px)", "vùng bấm “Gửi” 20×20px", "vùng bấm “EN” 83×36px"]
+    assert len(judged.inherited) == 2 and not judged.passed
+    assert not any(f.heal or f.reading for f in judged.failures)  # a saved page is never restyled
+    assert original.against(original).passed
+    # a second audit confirms what is real: what shows only once is not held against the build
+    again = QaReport(tests=[QaTest(test=3, name="b", checked=4, failures=[finding("tap-target", "vùng bấm “Gửi” 21×20px", 375)])])
+    assert [f.detail for f in judged.confirmed_by(again.against(original)).failures] == ["vùng bấm “Gửi” 20×20px"]
+
+
+BASE = """<!doctype html><html lang=vi><head><meta charset=utf-8><title>t</title><style>body{margin:0;font:16px/1.5 sans-serif}
+section{padding:48px;height:600px} p{color:#bbb}</style></head><body><section data-swarm-section="hero"><h1>Trang</h1>
+<p>Chữ nhạt của chính trang gốc</p>EXTRA</section></body></html>"""
+
+
+def test_master_qa_of_a_saved_page_is_judged_against_the_original(tmp_path):
+    for name, extra in (("original", ""), ("copy", '<img src="/gone.png" alt="ảnh" width="40" height="40">')):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "index.html").write_text(BASE.replace("EXTRA", extra), encoding="utf-8")
+    runtime = LocalBuildRuntime(tmp_path / "ws", headed=False, motion=False)
+    servers = [serve(tmp_path / "original"), serve(tmp_path / "copy")]
+    spec = SimpleNamespace(typography=None)
+
+    async def run():
+        s = runtime._s("s1")
+        try:
+            await runtime._open_window(s, "s1", servers[1][1])
+            s.url, s.source_snapshot, s.source_url = servers[1][1], True, servers[0][1]
+            report = await runtime.master_qa("s1", spec)
+            same = QaReport(tests=report.tests)
+            s.url = servers[0][1]  # a copy with nothing of its own
+            await s.page.goto(s.url)
+            clean = await runtime.master_qa("s1", spec)
+            return same, report.inherited, clean
+        finally:
+            await runtime.close("s1")
+
+    try:
+        report, inherited, clean = asyncio.run(run())
+    finally:
+        for server, _ in servers:
+            server.shutdown()
+    assert "broken-image" in {f.rule for f in report.failures}
+    assert any(f.rule == "contrast" for f in inherited) and not any(f.rule == "contrast" for f in report.failures)
+    assert clean.passed and clean.inherited
+
+
+def test_a_measured_page_has_its_lazy_pictures_loaded(tmp_path):
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "dot.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>', encoding="utf-8")
+    (tmp_path / "p" / "index.html").write_text(
+        '<!doctype html><body style="margin:0"><div style="height:9000px"></div><img loading="lazy" src="dot.svg" width="10" height="10">',
+        encoding="utf-8")
+    runtime = LocalBuildRuntime(tmp_path / "ws", headed=False, motion=False)
+    server, url = serve(tmp_path / "p")
+
+    async def run():
+        s = runtime._s("s1")
+        try:
+            await runtime._open_window(s, "s1", url)
+            before = await s.page.evaluate("document.images[0].complete")
+            await runtime._at_top(s)
+            return before, await s.page.evaluate("[document.images[0].naturalWidth, scrollY]")
+        finally:
+            await runtime.close("s1")
+
+    try:
+        before, after = asyncio.run(run())
+    finally:
+        server.shutdown()
+    assert before is False and after == [10, 0]
+
+
+def test_the_pages_a_button_leads_to_are_read_from_the_effect_check():
+    controls = [{"action": {"kind": "internal", "target": "/login"}}, {"action": {"kind": "internal", "target": "/login"}},
+                {"action": {"kind": "internal", "target": "/gone", "broken": 404}}, {"action": {"kind": "internal", "target": "/"}},
+                {"action": {"kind": "external", "target": "x.test"}}, {"action": {"kind": "toggle"}}, {}]
+    assert linked_targets(controls) == ["/login"]
+
+
+def test_files_of_a_linked_page_are_saved_at_their_own_paths(tmp_path):
+    site = tmp_path / "site"
+    (site / "assets").mkdir(parents=True)
+    # a single-page app: every address serves the same document, which draws by its path
+    (site / "index.html").write_text("""<!doctype html><body><div data-swarm-id=r></div><script>
+if (location.pathname === "/login") document.body.innerHTML =
+  '<img src="/assets/logo.svg"><img src="/assets/nowhere.png">';</script>""", encoding="utf-8")
+    (site / "assets" / "logo.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+
+    class Spa(SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def translate_path(self, path):
+            return super().translate_path("/index.html" if path == "/login" else path)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Spa, directory=str(site)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    out = tmp_path / "ws" / "s1" / "artifacts" / "source"
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            await page.goto(url, wait_until="networkidle")
+            snapshot = await capture_source(page, out, {})
+            await browser.close()
+        return snapshot, await capture_linked(url, ["/login"], out, snapshot)
+
+    try:
+        before, (snapshot, added) = asyncio.run(run())
+    finally:
+        server.shutdown()
+    assert not (before["assets"]) and added == 1 and snapshot["linked"] == ["/login"]
+    assert (out / "root/assets/logo.svg").is_file()
+    assert any(f["url"].endswith("/assets/nowhere.png") and f["reason"] == "HTTP 404" for f in snapshot["failures"])
+    # the rebuilt app serves it where the linked page asks for it, and forgives what the original lacks too
+    runtime = LocalBuildRuntime(tmp_path / "ws", headed=False)
+    runtime.use_source_snapshot("s1", snapshot, [])
+    assert (runtime._s("s1").workspace.root / "public/assets/logo.svg").is_file()
+    assert "/assets/nowhere.png" in runtime._s("s1").source_missing
+
+
+MARQUEE = """<!doctype html><style>body{margin:0}section{height:400px;overflow:hidden;position:relative}
+.col{animation:up 1s linear infinite}p{margin:0;height:100px}@keyframes up{to{transform:translateY(-400px)}}</style>
+<section data-swarm-section="wall"><div class="col"><p>Một</p><p>Hai</p><p>Ba</p><p>Bốn</p></div></section>"""
+
+
+def test_moving_columns_are_measured_in_one_place_and_keep_moving():
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page(viewport={"width": 800, "height": 600})
+            await page.set_content(MARQUEE)
+            readings = []
+            for _ in range(3):
+                await page.wait_for_timeout(230)  # the column is somewhere else every time
+                raw = await page.evaluate(cmp.COMPONENTS_JS, {"boxes": [], "built": True, "limit": 60})
+                readings.append([c["y"] for c in raw["comps"]["wall"]])
+            running = await page.evaluate("document.getAnimations().map(a => a.playState)")
+            await browser.close()
+            return readings, running
+
+    readings, running = asyncio.run(run())
+    assert readings[0] == [0, 100, 200, 300] and readings.count(readings[0]) == 3
+    assert running == ["running"]
+
+
+def test_a_saved_page_is_measured_by_the_reader_that_read_the_original(tmp_path, monkeypatch):
+    asked = []
+
+    async def reader(url):
+        asked.append(url)
+        return SimpleNamespace(components={"hero": []}, boxes={"hero": {"top": 0}})
+
+    monkeypatch.setattr(runtime_module, "analyse_reference", reader)
+    runtime = LocalBuildRuntime(tmp_path, headed=False)
+
+    async def run():
+        s = runtime._s("s1")
+        s.source_snapshot, s.url, s.page = True, "http://localhost:3001/", SimpleNamespace(is_closed=lambda: False)
+        return await runtime.measure_built("s1")
+
+    assert asyncio.run(run()) == ({"hero": []}, {"hero": {"top": 0}}) and asked == ["http://localhost:3001/"]
+

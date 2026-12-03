@@ -566,48 +566,23 @@ function LinkPreview({ url }: { url: string }) {
   );
 }
 
-/** Clone mode, B1: just the link. Copying the page's own words and photos is an opt-in
- *  behind a small link (moving one's own site), never a question asked of everyone. */
+/** Clone mode: URL-only input; source content and assets are included by default. */
 export function CloneSource({ busy, onAnswer, attachments }: { busy: boolean; onAnswer: Props["onAnswer"]; attachments?: AttachmentTools }) {
   const [url, setUrl] = useState("");
-  const [owned, setOwned] = useState(false);
-  const [showOwned, setShowOwned] = useState(false);
-  // The link survives a refresh until it is sent (read after mount: localStorage does not exist on the server).
   useEffect(() => {
-    const d = loadDraft();
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- browser storage exists only after mount (SSR-safe)
-    if (d.url) { setUrl(d.url); setOwned(d.owned); setShowOwned(d.owned); }
+    const draft = loadDraft();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- restore browser-only draft after mount
+    if (draft.url) setUrl(draft.url);
   }, []);
-  useEffect(() => { saveDraft(url, owned); }, [url, owned]);
+  useEffect(() => { saveDraft(url, false); }, [url]);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <ChatComposer value={url} onChange={setUrl} busy={busy} disabled={busy}
-        label="Link trang muốn dựng lại" submitLabel="Đọc trang mẫu" allowAttachmentOnly={false} inputMode="url"
-        placeholder="Dán link trang web bạn muốn dựng lại…" attachments={attachments}
-        onSubmit={() => {
-          if (url.trim()) onAnswer({ value: { url: url.trim(), owned }, label: `${url.trim()}${owned ? " (trang của tôi)" : ""}` });
-        }} />
+        label="Link trang muốn clone" submitLabel="Đọc trang mẫu" allowAttachmentOnly={false} inputMode="url"
+        placeholder="Dán URL trang muốn clone đầy đủ…" attachments={attachments}
+        onSubmit={() => { if (url.trim()) onAnswer({ value: { url: url.trim() }, label: url.trim() }); }} />
       <LinkPreview url={url} />
-      <p className="text-sm text-fg-2">
-        Chroma dựng lại giao diện của trang mẫu — bố cục, màu, kiểu chữ, khoảng cách — thành một template.
-        Chữ và hình ảnh của trang mẫu không được chép (bản quyền thuộc chủ trang); bạn dán nội dung của mình vào.
-      </p>
-      {/* Rare case (moving one's own site to Next.js): kept out of the way, never asked of everyone. */}
-      {!showOwned ? (
-        <Button variant="link" type="button" onClick={() => setShowOwned(true)} data-swarm-id="clone-own-site" data-swarm-role="button"
-          className="h-auto self-start whitespace-normal px-0 text-left text-sm text-fg-2 underline underline-offset-4 hover:text-fg">
-          Chuyển trang của chính bạn sang Next.js?
-        </Button>
-      ) : (
-        <Label htmlFor="clone-owned" className="flex items-start gap-3 rounded-lg border border-line p-4 text-sm leading-relaxed">
-          <Checkbox id="clone-owned" checked={owned} onCheckedChange={(value) => setOwned(value === true)}
-            className="mt-1" data-swarm-id="clone-owned" data-swarm-role="input" />
-          <span className="flex flex-col gap-1">
-            <span className="font-medium">Đây là trang web của tôi — chép cả chữ và ảnh</span>
-            <span className="text-fg-2">Chỉ dành cho trang bạn sở hữu hoặc được chủ trang cho phép. Chroma xác nhận lại tên trang sau khi đọc.</span>
-          </span>
-        </Label>
-      )}
+      <p className="text-sm text-fg-2">Chroma đọc DOM đã render, CSS, nội dung, hình ảnh, logo, font và các tài nguyên trình duyệt tải được để tái tạo trang gốc.</p>
     </div>
   );
 }

@@ -73,7 +73,7 @@ export function BuildPanel({ state, notice, running }: Props) {
           </div>
           <iframe title="Bản xem trước trang đang dựng" src={state.preview_url}
             className="aspect-[16/10] w-full rounded-xl border border-line bg-surface" />
-          <p className="text-xs text-fg-3">Đàn con trỏ của phòng Design hiển thị trên cửa sổ Chromium mà hệ thống mở riêng.</p>
+          <p className="text-xs text-fg-3">Đàn con trỏ của phòng Design hiển thị trên tab mới mà Chroma mở trong Chrome của bạn.</p>
         </div>
       )}
 

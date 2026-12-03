@@ -121,3 +121,22 @@ def test_words_inside_an_accordion_row_are_never_a_dead_link():
     code = render_section(sec, build_copy(PipelineState(session_id="s", raw_prompt="x")), "clone", content={}).content
     assert code.count("<details") == 2 and "<summary" in code
     assert 'data-swarm-role="link"' not in code  # the question line opens the row; nothing inside it is a link
+
+
+def test_a_page_never_differs_from_its_own_design():
+    """The check measures the page the way DESIGN.md was extracted: buttons alike but rounded differently are two
+    variants, and a card counts for a section's padding in both."""
+    button = dict(HERO[2], radius=16)
+    other = dict(button, x=320, radius=10, i=4)
+    card = {"kind": "card", "x": 96, "y": 680, "w": 300, "h": 180, "bg": "#111111", "radius": 12, "i": 5}
+    pieces = {"hero": [HERO[0], HERO[1], button, other, card], "why": WHY}
+    clone = _clone().model_copy(update={"components": pieces})
+    d = extract(clone)
+    assert len({r["variant"] for r in d["sections"][0]["components"] if r["kind"] == "button"}) == 2
+    same = check(d, pieces, {"hero": {"height": 900, "width": 1440}, "why": {"height": 520, "width": 1440}})
+    assert same["passed"] == same["total"], [s["failed"] for s in same["sections"]]
+    moved = [dict(c) for c in pieces["hero"]]
+    moved[4]["y"] = 560  # the card moved up: the bottom padding really changed
+    off = check(d, {"hero": moved, "why": WHY}, {"hero": {"height": 900, "width": 1440}, "why": {"height": 520, "width": 1440}})
+    assert any(f.startswith("Đệm dưới") for f in off["sections"][0]["failed"])
+

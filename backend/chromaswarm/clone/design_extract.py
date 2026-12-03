@@ -201,7 +201,9 @@ def extract(clone) -> dict:
     def variant(c) -> str | None:
         if c.kind == "button":
             fill = palette.name_of(c.bg) or ("transparent" if not c.bg else c.bg)
-            key = ("button", fill, palette.name_of(c.color), _bucket(c.h, 4), c.radius >= c.h / 2 - 1, bool(c.border))
+            pill = c.radius >= c.h / 2 - 1
+            # Corners are part of the variant: two buttons alike but rounded differently are two variants.
+            key = ("button", fill, palette.name_of(c.color), _bucket(c.h, 4), pill or c.radius, bool(c.border))
             base = "button/" + ("primary" if fill.startswith("accent/primary") else "outline" if not c.bg and c.border
                                 else "ghost" if not c.bg else "filled")
         elif c.kind == "card":

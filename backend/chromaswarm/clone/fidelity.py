@@ -20,6 +20,7 @@ from difflib import SequenceMatcher
 from playwright.async_api import Page, async_playwright
 from pydantic import BaseModel
 
+from chromaswarm import frame
 from chromaswarm.clone.reader import READER_JS, prepare_blocks, sections_from_blocks
 from chromaswarm.engines.color import parse_css_color
 from chromaswarm.engines.style_dna import StyleDNA, analyze
@@ -89,7 +90,9 @@ async def snapshot_page(page: Page) -> Snapshot:
     return snapshot_from(raw, dna, int(height))
 
 
-async def snapshot_url(url: str, width: int = 1440, height: int = 900, screenshot_to: str | None = None) -> Snapshot:
+async def snapshot_url(url: str, width: int | None = None, height: int | None = None,
+                       screenshot_to: str | None = None) -> Snapshot:
+    width, height = width or frame.width(), height or frame.height()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         try:

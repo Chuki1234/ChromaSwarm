@@ -125,7 +125,9 @@ class CloneSource(BaseModel):
     """Clone mode input and what was read from the reference page."""
 
     url: str
-    owned: bool = False  # user confirmed the site is theirs: its text and images may be copied
+    owned: bool = False  # deprecated input, retained for checkpoint compatibility; never gates copying
+    source_snapshot: dict | None = None  # captured DOM/CSS/asset bundle metadata under artifacts/source
+    viewport: list[int] | None = None  # the user's own browser view [w, h] the run is laid out at (frame.py)
     analysed: bool = False
     title: str | None = None
     sections: list[dict] = Field(default_factory=list)  # planner.Section dumps, in the page's order
