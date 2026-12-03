@@ -200,7 +200,7 @@ def test_the_run_is_laid_out_at_the_size_of_the_users_browser_view(monkeypatch, 
             # Master QA tests the other widths in a hidden page: the tab is never resized
             runtime = LocalBuildRuntime(tmp_path, headed=True, speed=40, motion=False)
             s = runtime._s("s1")
-            await runtime._open_page("s1", s, site)
+            await runtime._open_window(s, "s1", site)
             s.url = site
             sizes: list = []
             await s.page.expose_function("__resized", lambda w: sizes.append(w))
@@ -261,11 +261,11 @@ def test_the_build_page_is_a_tab_reopened_if_closed_and_handed_back(monkeypatch,
         async with users_chrome(monkeypatch):
             runtime = LocalBuildRuntime(tmp_path, headed=True, speed=20, motion=False)
             s = runtime._s("s1")
-            await runtime._open_page("s1", s, site)
+            await runtime._open_window(s, "s1", site)
             s.url = site
             try:
                 first = s.page
-                assert tabs.in_tab(first) and s.window is None and runtime.browser_note("s1") == ""
+                assert tabs.in_tab(first) and s.browser is None and runtime.browser_note("s1") == ""
                 # an extension's errors and the hydration warnings it causes are not the build's
                 await first.evaluate("() => { console.error('A tree hydrated but some attributes did not match');"
                                      " console.error('lỗi thật của trang') }")

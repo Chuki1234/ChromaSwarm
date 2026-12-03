@@ -50,6 +50,8 @@ class DesignInputs(BaseModel):
     body_font: str | None = None
     # Clone mode: where the reference fonts load from + their Vietnamese fallback (FontSource dumps)
     font_sources: list[dict] = []
+    mark: str = ""  # Creative: icon of what the business sells (developer/icons), for the favicon and empty photo frames
+    layout_style: str | None = None  # Creative: named layout style (agents/layout_library), composed in app/layout.css
     lang: str = "vi"  # page language (<html lang>): a Clone keeps the reference's language
 
 

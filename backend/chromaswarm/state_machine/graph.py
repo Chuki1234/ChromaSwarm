@@ -38,12 +38,13 @@ from chromaswarm.agents.consultant import (
     RuleBasedConsultant,
     extract_cta,
     interpret_surface,
-    project_title,
     split_color,
     surface_in_text,
     surface_question,
 )
-from chromaswarm.agents.planner import CLONE_PAGE, Section, design_inputs, page_sections, render_plan_md, render_product_md
+from chromaswarm.agents.layout_library import MORE_NOTE, STYLES, layout_changes, layout_options, style_in_text
+from chromaswarm.agents.planner import (CLONE_PAGE, Section, design_inputs, design_intent, page_sections, render_plan_md,
+                                        render_product_md)
 from urllib.parse import urlparse
 
 from chromaswarm.clone.reader import analyse as analyse_reference
@@ -55,8 +56,17 @@ from chromaswarm.build.runtime import SectionCheck
 from chromaswarm.agents.brief import Brief, mode_from_background
 from chromaswarm.attachments import apply_to_state as apply_attachments
 from chromaswarm.agents.creative_director import CreativeDirector, input_key as direction_key, render as render_direction
-from chromaswarm.developer.content import build_copy
+from chromaswarm.developer.content import build_copy, site_name
 from chromaswarm.developer.copywriter import copy_key
+from chromaswarm.developer.industry import pack_for as industry_pack
+from chromaswarm.developer.real_content import fields as real_fields, parse as parse_real
+from chromaswarm.developer.photo_bot import photo_key, photo_wishes
+from chromaswarm.developer.uploads import own_files, shared_photos
+from chromaswarm.developer.motion_js import js_effects
+from chromaswarm.developer.stylist import validate_css
+from chromaswarm.developer.variants import variants_for
+from chromaswarm.design.reference_vision import to_dna as shot_dna
+from chromaswarm.developer.uploads import resolve as resolve_upload
 from chromaswarm.clone.fidelity import render_markdown as render_fidelity
 from chromaswarm.clone.components import render_compare
 from chromaswarm.clone.motion_check import inspect_motion
@@ -81,7 +91,7 @@ from chromaswarm.engines.design_spec import (
     render_design_md,
     render_tokens_css,
 )
-from chromaswarm.engines.presets import SURFACES, Layout, Surface, Theme
+from chromaswarm.engines.presets import SURFACES, Surface, Theme
 from chromaswarm.engines.style_dna import StyleDNA
 from chromaswarm.state_machine.pipeline_state import (
     Asset,
@@ -125,11 +135,16 @@ class Deps(BaseModel):
     build: Any = None  # BuildRuntime for B8-B10; None stops after approval (B1-B7 only)
     brief_reader: Any = None  # (prompt) -> agents.brief.Brief | None; None = never read a brief
     copywriter: Any = None  # (state, base PageCopy) -> validated copy dict | None; None = rule-based copy
+    photo_bot: Any = None  # (state) -> checked photos list[dict] | None; None = curated topic photos
+    screenshot_reader: Any = None  # (path) -> validated design reading of a reference screenshot | None
+    stylist: Any = None  # developer/stylist.Stylist: composition (B10) and critic-driven refine (B11); None = templates only
+    section_eye: Any = None  # qa/section_eye.SectionEye: each section shot and judged right after it is built
+    compose: bool = False  # B10 blind composition layer (off: it broke QA in every live run; the eyes fix by sight)
     creative_director: Any = None  # (state) -> validated Creative direction; None = offline rules
 
 
 PILLAR_LABELS = {"theme": "Phong cách", "layout": "Bố cục", "color": "Màu sắc", "margins": "Khoảng cách",
-                 "surface": "Chất liệu"}
+                 "surface": "Chất liệu", "layout_style": "Kiểu bố cục"}
 
 
 def feedback_notice(changes: dict[str, str]) -> str:
@@ -137,6 +152,8 @@ def feedback_notice(changes: dict[str, str]) -> str:
         return ("Đã ghi góp ý vào DESIGN.md (mục quy tắc) để đội Dev làm theo. "
                 "Các lựa chọn phong cách, bố cục, màu và khoảng cách giữ nguyên.")
     labels = {o.value: o.label for q in [*PILLAR_QUESTIONS.values(), SURFACE_QUESTION] for o in q[1]}
+    labels |= {s.id: s.name for s in STYLES.values()}
+    changes = {k: v for k, v in changes.items() if v or k != "layout_style"} or {"layout_style": "không dùng"}
 
     def show(pillar: str, value: str) -> str:
         if pillar == "color":
@@ -165,6 +182,9 @@ def prefill_from_brief(p, brief) -> list[str]:
     """Pillars the brief answers in the user's own words; returns what was filled (for the notice)."""
     labels = {o.value: o.label for q in PILLAR_QUESTIONS.values() for o in q[1]}
     filled: list[str] = []
+    if not p.pillars.layout and (named := style_in_text(p.raw_prompt or "")):  # "bố cục Bento Grid" in the prompt
+        set_layout(p, named)
+        filled.append(f"{PILLAR_LABELS['layout_style']} “{STYLES[named].name}”")
     for pillar in ("theme", "layout", "margins"):
         value = getattr(brief, pillar)
         if value and not getattr(p.pillars, pillar):
@@ -183,9 +203,19 @@ def prefill_from_brief(p, brief) -> list[str]:
     return filled
 
 
+def set_layout(p, value: str) -> None:
+    for key, v in layout_changes(value, p.pillars.surface).items():
+        setattr(p.pillars, key, v or None)
+
+
 def feedback_changes(agent, fb: str, pillars: Pillars) -> dict[str, str]:
-    """Pillar changes from B7/B12 feedback, plus a material named explicitly ('đổi sang kính mờ')."""
+    """Pillar changes from B7/B12 feedback, plus a material or a layout style named explicitly."""
     changes = agent.interpret_feedback(fb, pillars)
+    if named := style_in_text(fb):  # "đổi sang bố cục Swiss Grid"
+        changes |= layout_changes(named, pillars.surface)
+        changes = {k: v for k, v in changes.items() if k not in ("layout", "layout_style") or v != getattr(pillars, k)}
+    elif "layout" in changes and pillars.layout_style:
+        changes["layout_style"] = ""  # back to one of the three general directions
     if (surface := surface_in_text(fb)) and surface != (pillars.surface or "flat"):
         changes["surface"] = surface
     return changes
@@ -220,6 +250,56 @@ def _framed(node):
         enter(state)
         return node(state)
     return run
+
+
+REFINE_TARGET = 8.0  # design score the critic-driven refine aims for
+MAX_REFINES = 2
+MIN_GAIN = 0.2  # a refine round is kept only when the score rises at least this much
+
+
+EYE_MAX_FIXES = 3  # tries per section: the template's variants first, then a fix by sight
+
+
+def section_outline(outline: str, section_id: str) -> str:
+    """The part of the page outline for one section."""
+    for block in outline.split("## ")[1:]:
+        if block.startswith(f"{section_id} "):
+            return "## " + block
+    return outline[:1500]
+
+
+def kept_css(p: PipelineState, with_pending: bool = False) -> str:
+    """The art director's layer for this page: kept rounds (and the one being tried)."""
+    return "\n".join(r["css"] for r in p.style_rounds
+                     if r.get("kept") is True or (with_pending and r.get("kept") is None))
+
+
+def read_notice(p: PipelineState, reading: dict) -> str:
+    """What was learned from the reference screenshot; its accent becomes the brand colour when the
+    user named none (they can change it at B7)."""
+    parts = ["nền tối" if reading["is_dark"] else "nền sáng"]
+    if reading.get("density"):
+        parts.append({"airy": "bố cục thoáng", "balanced": "độ thoáng vừa", "dense": "bố cục gọn"}[reading["density"]])
+    if reading.get("radius_px") is not None:
+        parts.append(f"bo góc ~{reading['radius_px']:.0f}px")
+    accent = reading.get("accent")
+    if accent and p.pillars.theme:
+        mode, _, user_supplied = split_color(p.pillars.color or "light", Theme(p.pillars.theme))
+        if not user_supplied:
+            p.pillars.color = f"{mode} {accent}"
+            parts.append(f"màu nhấn {accent} (dùng làm màu thương hiệu, đổi được ở bước duyệt)")
+    return "Đã đọc ảnh trang tham khảo: " + ", ".join(parts) + ". Chỉ học đặc trưng thiết kế, không chép giao diện."
+
+
+def handover_options(p: PipelineState) -> list[dict]:
+    """B12 buttons shown in the handed-over browser window."""
+    pending = [pg for pg in p.sitemap if pg.slug not in p.page_routes]
+    options = [{"label": f"Dựng trang tiếp theo: {pending[0].title}", "value": {"action": "next", "page": pending[0].slug},
+                "primary": True, "sent": f"Đang lập kế hoạch cho “{pending[0].title}” — duyệt trong Studio."}] if pending else []
+    options.append({"label": "Tinh chỉnh trang này", "value": {"action": "refine"}, "feedback": True,
+                    "placeholder": "Ví dụ: tông tối hơn, khoảng cách gọn hơn, đổi màu nhấn sang xanh lá",
+                    "submit": "Gửi góp ý", "sent": "Đã nhận góp ý — duyệt lại kế hoạch trong Studio."})
+    return options
 
 
 def build_graph(deps: Deps | None = None, checkpointer=None):
@@ -615,18 +695,28 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 p.pillars.surface = value
                 return {"pipeline": p, "notice": None}
         pillar = p.pillars.next_question()
+        if pillar == "layout" and p.mode is not BuildMode.CLONE and (named := style_in_text(p.raw_prompt or "")):
+            set_layout(p, named)  # already named in the first message: not asked again
+            return {"pipeline": p, "notice": state.notice}
         q = agent.pillar_question(pillar)
         if pillar == "scope" and p.scope_draft:  # half of it is known: ask only the other half
             q.text = (f"Mình đã có: “{p.scope_draft}”. Bạn cho mình biết thêm {scope_gap(p.scope_draft)} nhé?")
+        if pillar == "layout" and p.mode is not BuildMode.CLONE:
+            q.options = q.options + layout_options(p.domain)
+            q.text += MORE_NOTE
         q.note = state.notice
         answer = interrupt(q.model_dump())
         if isinstance(answer, dict) and answer.get("revise") in Pillars.ORDERED_FIELDS:
             # Creative chat: change a pillar answered earlier; the pending question stays.
             target = answer["revise"]
-            value = agent.interpret(target, str(answer.get("text") or ""))
+            text = str(answer.get("text") or "")
+            value = (style_in_text(text, answering=True) if target == "layout" else None) or agent.interpret(target, text)
             if value is None:
                 return {"pipeline": p, "notice": "Mình chưa hiểu rõ điều bạn muốn đổi, bạn nói cụ thể hơn nhé."}
-            setattr(p.pillars, target, value)
+            if target == "layout":
+                set_layout(p, value)
+            else:
+                setattr(p.pillars, target, value)
             if p.can_advance():
                 p.advance()
             return {"pipeline": p, "notice": f"Đã đổi {PILLAR_LABELS.get(target, 'đối tượng & CTA')}."}
@@ -641,12 +731,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 return {"pipeline": p, "notice": f"Mình đã ghi lại: “{combined}”. Chỉ còn thiếu {scope_gap(combined)}."}
             p.scope_draft = None
         else:
-            value = agent.interpret(pillar, str(answer))
+            value = (style_in_text(str(answer), answering=True) if pillar == "layout" else None) or \
+                agent.interpret(pillar, str(answer))
             if pillar == "color" and value and len(value.split()) == 1 and (p.brief or {}).get("accent"):
                 value = f"{value} {p.brief['accent']}"  # tone from this answer + the colour named in the prompt
         if value is None:
             return {"pipeline": p, "notice": "Mình chưa hiểu rõ câu trả lời — bạn chọn một phương án hoặc mô tả cụ thể hơn nhé."}
-        setattr(p.pillars, pillar, value)
+        if pillar == "layout":
+            set_layout(p, value)
+        else:
+            setattr(p.pillars, pillar, value)
         if p.can_advance():
             p.advance()
         return {"pipeline": p, "notice": None}
@@ -688,13 +782,27 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     "Bạn đã nói về nguồn ảnh nên mình bỏ qua bước gửi tài nguyên."}
         answer = interrupt(Question(
             step="B4", kind="assets", key="assets", note=state.notice,
-            text=("Bạn gửi giúp mình các tài nguyên đang có: logo, ảnh sản phẩm thật, slogan/thông điệp chính, "
-                  "bảng giá hoặc danh sách sản phẩm. Nếu có trang web bạn thích, gửi ảnh chụp kèm link. "
-                  "Chưa có ảnh cũng không sao — bấm “Đã gửi đủ”."),
+            text=("Bạn gửi giúp mình nội dung thật và tài nguyên đang có: logo, ảnh sản phẩm thật, và những gì "
+                  "khách cần biết (bán gì, giá, điểm khác biệt, số liệu, lời khách). Mục nào điền, trang dùng đúng "
+                  "lời của bạn; mục nào bỏ trống, mình dùng chữ mẫu và ghi rõ trong PRODUCT.md để bạn thay sau. "
+                  "Chưa có gì cũng không sao — bấm “Đã gửi đủ”."),
+            # Real-content form for this kind of site (developer/real_content.py): value = field key
+            options=[Option(value=f.key, label=f.label, hint=f.placeholder) for f in real_fields(p.domain, industry_pack(p))],
         ).model_dump())
         data = answer if isinstance(answer, dict) else {}
+        real = parse_real(data.get("content"))
+        notice = None
+        if real.given():
+            p.real_content = real.model_dump()
+            notice = f"Đã nhận {', '.join(real.given())} của bạn" + \
+                (f"; còn dùng chữ mẫu cho {', '.join(real.missing())}." if real.missing() else ".")
         for a in data.get("assets", []):
             p.assets.append(Asset.model_validate(a))
+        have = {a.path_or_text for a in p.assets}
+        for it in real.items:  # a photo attached to one line of the list is copied into the app like any upload
+            if it.image and it.image not in have:
+                p.assets.append(Asset(kind="product-image", path_or_text=it.image, note=it.name))
+                have.add(it.image)
         for r in data.get("references", []):
             try:
                 p.references.append(Reference.model_validate(r))
@@ -704,7 +812,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             p.assets_confirmed = True
         if p.can_advance():
             p.advance()
-        return {"pipeline": p, "notice": None}
+        return {"pipeline": p, "notice": notice}
 
     # ---------------------------------------------------------------- B5
     async def prepare_direction(p: PipelineState) -> None:
@@ -727,7 +835,18 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 dna = await deps.scrape(url)
             except Exception as e:  # network / timeout: continue from B3 answers alone
                 log.warning("style DNA scrape failed for %s: %s", url, e)
-        project = project_title(p.raw_prompt or "")
+        notice = state.notice
+        shot = next((r.screenshot_path for r in p.references if r.screenshot_path), None)
+        if dna is None and shot and deps.screenshot_reader and p.mode is not BuildMode.CLONE:
+            path = resolve_upload(deps.artifacts_root, p.session_id, shot)
+            if path and p.reference_reading_key != shot:  # read once per screenshot (B7 changes come back here)
+                p.reference_reading = await asyncio.to_thread(deps.screenshot_reader, path)
+                p.reference_reading_key = shot
+                if p.reference_reading:
+                    notice = read_notice(p, p.reference_reading)
+            if path and p.reference_reading:
+                dna = shot_dna(p.reference_reading)
+        project = site_name(p)
         inputs = design_inputs(p, project, dna)
         spec = build_design_spec(inputs)
         # Optional LLM prose; the engine default stays unless every number it cites is grounded.
@@ -749,13 +868,15 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         write_artifact(p, "DESIGN.md", p.design_md)
         write_artifact(p, "tokens.css", p.tokens_css)
         p.advance()
+        if notice != state.notice:
+            return {"pipeline": p, "notice": notice}
         return {"pipeline": p}  # keep a B7 notice ("đã đổi ...") visible through B5/B6
 
     # ---------------------------------------------------------------- B6
     async def b6(state: GraphState) -> dict:
         p = _copy(state)
         await prepare_direction(p)  # B12 -> next page enters B6 directly, keeping the shared tokens.
-        project = project_title(p.raw_prompt or "")
+        project = site_name(p)
         spec = build_design_spec(design_inputs(p, project))
         theme = Theme(p.pillars.theme)
         _, seed, user_supplied = split_color(p.pillars.color or "light", theme)
@@ -789,7 +910,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 p.clone.spec = spec.model_dump()
                 apply_spec(p, spec)
                 write_brief(p)
-                project = project_title(p.raw_prompt or "")
+                project = site_name(p)
                 p.plan_md = render_plan_md(p, build_design_spec(design_inputs(p, project)))
                 write_artifact(p, "PLAN.md", p.plan_md)
         if data.get("approve") is True:
@@ -802,14 +923,86 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": "Bạn ghi rõ điều muốn đổi giúp mình nhé (ví dụ: đổi sang tông tối)."}
         changes = feedback_changes(agent, fb, p.pillars)
         for pillar, value in changes.items():
-            setattr(p.pillars, pillar, value)
+            setattr(p.pillars, pillar, value or None)
         p.plan_feedback.append(fb)
         p.request_plan_changes()
         return {"pipeline": p, "notice": feedback_notice(changes)}
 
+    # ---------------------------------------------------------------- art director
+    def styling(p: PipelineState) -> bool:
+        return bool(deps.stylist and p.mode is not BuildMode.CLONE and hasattr(deps.build, "write_style_layer"))
+
+    async def look_at(p: PipelineState, sec: Section) -> str:
+        """Shoot the section just measured at 1440 and 375, have it judged, fix what CSS can fix by sight
+        (kept only if the verdict improves and the phone does not overflow), then move on."""
+        if not (deps.section_eye and p.mode is not BuildMode.CLONE and hasattr(deps.build, "section_shots")):
+            return ""
+        folder = deps.artifacts_root / p.session_id / "artifacts" / "shots"
+        page = p.selected_page or ""
+        shots = await deps.build.section_shots(p.session_id, sec.id, folder, "v0")
+        verdict = shots and await asyncio.to_thread(deps.section_eye.look, sec.name, sec.content, p.raw_prompt or "",
+                                                    shots["images"])
+        if not shots or not verdict:
+            return ""
+        first, tries, fixed, picked = verdict, 0, 0, None
+        options = [v for v in variants_for(sec.structure)]  # hand-written, QA-safe compositions first
+        while not verdict.ok and verdict.fixable and tries < EYE_MAX_FIXES and hasattr(deps.build, "write_style_layer"):
+            if options:
+                variant = options.pop(0)
+                css, _ = validate_css(variant.for_section(sec.id), [sec.id])
+                label, notes = variant.label, [f"{sec.id} → biến thể “{variant.label}”"]
+            elif styling(p):  # no variant left: the art director fixes the notes by sight
+                outline = section_outline(await deps.build.outline(p.session_id), sec.id)
+                patch = await asyncio.to_thread(deps.stylist.fix_section, sec.id, [i.line() for i in verdict.fixable],
+                                                outline, shots["images"])
+                if not patch:
+                    break
+                css, label, notes = patch.css, None, patch.notes
+            else:
+                break
+            tries += 1
+            # A variant replaces the section's earlier variant; a fix adds to what is kept.
+            if label:
+                for r in p.style_rounds:
+                    if r["kind"] == "section" and r.get("section") == sec.id and r.get("variant") and r.get("kept"):
+                        r.update(kept=False, why="replaced")
+            p.style_rounds.append({"kind": "section", "section": sec.id, "css": css, "notes": notes, "kept": None,
+                                   "variant": label})
+            await deps.build.write_style_layer(p.session_id, page, kept_css(p, with_pending=True), step=Step.B9_DEVELOP)
+            again = await deps.build.section_shots(p.session_id, sec.id, folder, f"v{tries}")
+            seen = again and not again["overflow"] and await asyncio.to_thread(
+                deps.section_eye.look, sec.name, sec.content, p.raw_prompt or "", again["images"])
+            if seen and seen.better_than(verdict):
+                p.style_rounds[-1]["kept"] = True
+                verdict, shots, fixed = seen, again, fixed + 1
+                picked = label or picked
+            else:
+                p.style_rounds[-1].update(kept=False, why="eye")
+                if label:  # the variant this one replaced comes back
+                    for r in reversed(p.style_rounds[:-1]):
+                        if r["kind"] == "section" and r.get("section") == sec.id and r.get("why") == "replaced":
+                            r.update(kept=True, why=None)
+                            break
+                await deps.build.write_style_layer(p.session_id, page, kept_css(p), step=Step.B9_DEVELOP)
+        p.section_reviews[sec.id] = {"name": sec.name, "files": shots["files"], "ok": verdict.ok, "score": verdict.score,
+                                     "issues": [i.line() for i in verdict.issues], "fixed": fixed, "tries": tries,
+                                     "first_score": first.score, "variant": picked}
+        state_word = "đạt" if verdict.ok else f"còn {len(verdict.issues)} góp ý"
+        fix_word = (f", chọn bố cục “{picked}”" if picked else "") + (f", thử {tries} lần" if tries else "")
+        return f"Mắt xem “{sec.name}” ở 1440 & 375: {state_word} ({verdict.score:.0f}/10{fix_word})"
+
+    async def style_context(p: PipelineState) -> str:
+        sections = page_sections(p)
+        outline = await deps.build.outline(p.session_id) if hasattr(deps.build, "outline") else ""
+        intent = "\n".join(design_intent(p, sections))
+        listing = "\n".join(f"- {s.id} · {s.structure} · {s.content[:120]}" for s in sections)
+        return (f"Brief: {p.raw_prompt or ''}\nTheme: {p.pillars.theme} · layout {p.pillars.layout} · "
+                f"density {p.pillars.margins} · surface {p.pillars.surface or 'flat'}\n\n{intent}\n\n"
+                f"Sections (id · template · purpose):\n{listing}\n\nDOM outline (tags and classes):\n{outline[:7000]}")
+
     # ---------------------------------------------------------------- B8-B10
     def build_context(p: PipelineState) -> tuple[str, Any, list[Section]]:
-        project = project_title(p.raw_prompt or "")
+        project = site_name(p)
         spec = build_design_spec(design_inputs(p, project))
         return project, spec, page_sections(p)
 
@@ -850,9 +1043,25 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     base = build_copy(p.model_copy(update={"page_copy": None}))
                     p.page_copy = await asyncio.to_thread(deps.copywriter, p, base)
                     p.page_copy_key = key
+            own_photos = bool(shared_photos(p)) or any(a.get("kind") == "image" for a in p.attachments)  # photos attached to single items leave the rest to the bot
+            if deps.photo_bot and p.mode is not BuildMode.CLONE and not own_photos and (not p.preview_url or photo_wishes(p)):
+                key = photo_key(p)
+                if p.page_photos_key != key:  # once per project brief: the bot searches and looks at photos
+                    p.page_photos = await asyncio.to_thread(deps.photo_bot, p)
+                    p.page_photos_key, p.item_photos = key, None
+            if deps.photo_bot and hasattr(deps.photo_bot, "for_items") and p.mode is not BuildMode.CLONE and p.item_photos is None:
+                # every item on the page gets a photo of its own: what the curated set cannot show is searched by name
+                # (build_copy with an empty result first: what the curated set does show is not searched)
+                bare = [i.name for i in build_copy(p.model_copy(update={"item_photos": {}})).items if i.image in ("", "-", None)][:8]
+                p.item_photos = (await asyncio.to_thread(deps.photo_bot.for_items, p, bare)) if bare else {}
             if not p.preview_url:
                 if p.clone and p.clone.source_snapshot and hasattr(deps.build, "use_source_snapshot"):
                     deps.build.use_source_snapshot(p.session_id, p.clone.source_snapshot, [s.id for s in sections])
+                generated = [x["url"] for x in p.page_photos or [] if str(x.get("url", "")).startswith("uploads/")]
+                files = [f for x in own_files(p, "product-image") + own_files(p, "logo") + generated
+                         if (f := resolve_upload(deps.artifacts_root, p.session_id, x))]
+                if files and hasattr(deps.build, "import_uploads"):
+                    await deps.build.import_uploads(p.session_id, files)
                 if p.mode is BuildMode.CLONE and not (p.clone and p.clone.source_snapshot) and not p.heal_history and hasattr(deps.build, "begin_wireframe"):
                     deps.build.begin_wireframe(p.session_id)  # designer passes: wireframe -> colour -> content
                 photos = build_copy(p).images
@@ -880,10 +1089,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             if to_check:
                 jobs.append(deps.build.check_section(p.session_id, to_check, spec))
             results = await asyncio.gather(*jobs)
-            motion, motion_error = [], None
+            motion, motion_error, js = [], None, []
             if to_check and (by_id[to_check].effect or by_id[to_check].motion) and "mcp_motion" in tools_for(p.step):
                 try:
-                    motion = await deps.build.motion(p.session_id, by_id[to_check], spec, slug)
+                    sec = by_id[to_check]
+                    if p.mode is not BuildMode.CLONE and hasattr(deps.build, "motion_js"):  # GSAP / Three.js
+                        js = await deps.build.motion_js(p.session_id, slug, sec.id, js_effects(sec.effect, sec.structure))
+                    if not js:
+                        motion = await deps.build.motion(p.session_id, by_id[to_check], spec, slug)
                 except Exception as e:  # an optional effect must never stop the build
                     log.warning("B8.1 motion failed for %s: %s", to_check, e)
                     motion_error = str(e)
@@ -918,10 +1131,20 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 if line not in p.motion_effects:  # a heal loop rebuilds the sections: list each effect once
                     p.motion_effects.append(line)
                 parts.append(f"Motion thêm {fx.effect} qua MCP")
+            if js and (line := f"{to_check}: {', '.join(js)} (GSAP / Three.js)") not in p.motion_effects:
+                p.motion_effects.append(line)
+                parts.append(f"Motion thêm {', '.join(js)} (GSAP / Three.js)")
             if motion_error:
                 p.motion_effects.append(f"{to_check}: bỏ qua hiệu ứng ({motion_error[:80]})")
+            try:
+                if seen := await look_at(p, by_id[to_check]):
+                    parts.append(seen)
+            except Exception as e:  # noqa: BLE001 — looking never stops a build
+                log.warning("section eye failed for %s: %s", to_check, e)
         if p.can_advance():
             p.advance()
+            if hasattr(deps.build, "release_checks"):
+                await deps.build.release_checks(p.session_id)  # every section looked at: close the hidden tabs
         done = f"{len(p.sections_checked)}/{len(p.sections_planned)}"
         return {"pipeline": p, "notice": f"B9 · {' · '.join(parts)} ({done})"}
 
@@ -969,9 +1192,17 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": f"Ghép trang chưa đạt: {'; '.join(problems)}"}
         p.open_findings = [f"{f.section}: {f.detail}" for f in report.open]
         p.integrated = True
+        composed = ""
+        if deps.compose and styling(p) and not p.style_rounds:  # once per build: the art director composes this page
+            patch = await asyncio.to_thread(deps.stylist.compose, await style_context(p), p.sections_planned)
+            # No patch: an empty layer, so a rebuilt page never keeps a composition made for an earlier plan.
+            await deps.build.write_style_layer(p.session_id, p.selected_page or "", patch.css if patch else "")
+            if patch:
+                p.style_rounds.append({"kind": "compose", "css": patch.css, "notes": patch.notes, "kept": None})
+                composed = f" Art director bố cục lại {len(patch.notes) or 'vài'} điểm cho riêng trang này."
         p.advance()
         left = f" Còn {len(report.open)} điểm chuyển cho B11." if report.open else " Không còn lỗi thiết kế."
-        return {"pipeline": p, "notice": f"B10 · Đã ghép {len(p.sections_planned)} section trên {p.preview_url}.{left}"}
+        return {"pipeline": p, "notice": f"B10 · Đã ghép {len(p.sections_planned)} section trên {p.preview_url}.{left}{composed}"}
 
     # ---------------------------------------------------------------- B11
     async def b11(state: GraphState) -> dict:
@@ -983,11 +1214,35 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         if p.qa_passed and p.mode == BuildMode.CLONE and p.clone and getattr(deps.build, "compare", None):
             return await b11_accept(p, spec, sections)
         try:
-            report = await deps.build.master_qa(p.session_id, spec)
+            report = await deps.build.master_qa(p.session_id, spec, creative=p.mode is not BuildMode.CLONE)
         except Exception as e:
             log.exception("B11 failed")
             p.build_error = f"B11: {e}"
             return {"pipeline": p, "notice": f"Lỗi khi chạy Master QA: {e}"}
+        unproven = [r for r in p.style_rounds if r["kind"] == "section" and r.get("kept") is True and not r.get("qa")]
+        if unproven and not report.passed:
+            # Fixes made by sight in B9 broke a QA rule: all of them go, QA runs again on the plain templates.
+            for r in unproven:
+                r.update(kept=False, why="qa")
+            await deps.build.write_style_layer(p.session_id, p.selected_page or "", kept_css(p), step=Step.B11_MASTER_QA)
+            return {"pipeline": p, "notice": f"B11 · {len(unproven)} chỉnh sửa theo mắt ở B9 làm hỏng kiểm tra nên đã bỏ; "
+                                              "kiểm tra lại trang…"}
+        if report.passed:
+            for r in unproven:
+                r["qa"] = True
+        pending = p.style_rounds[-1] if p.style_rounds and p.style_rounds[-1].get("kept") is None else None
+        if pending and not report.passed:
+            # The art director's layer broke a QA rule: it is dropped, never healed around.
+            pending.update(kept=False, why="qa", failures=[f.detail for f in report.failures][:5])
+            await deps.build.write_style_layer(p.session_id, p.selected_page or "", kept_css(p), step=Step.B11_MASTER_QA)
+            if pending["kind"] == "refine":  # the page before this round passed QA and was graded
+                p.design_score, p.design_critique = pending["before"], pending["critique"]
+                p.qa_summary, p.qa_failures, p.qa_passed = pending["qa_summary"], [], True
+                write_artifact(p, "CRITIQUE.md", pending["critique_md"])
+                p.advance()
+                return {"pipeline": p, "notice": f"B11 · Bản chỉnh theo nhận xét làm hỏng {len(report.failures)} bài kiểm tra "
+                                                  f"nên đã bỏ; giữ bản trước (thẩm mỹ {p.design_score:.1f}/10)."}
+            return {"pipeline": p, "notice": "B11 · Lớp bố cục của art director làm hỏng kiểm tra nên đã bỏ; kiểm tra lại trang…"}
         p.qa_summary = report.summary()
         p.qa_failures = [f"[Bài {f.test}] {f.detail}" + (f" ({f.viewport}px)" if f.viewport else "") for f in report.failures]
         for f in report.failures:  # the selector is not shown in the Studio; the log keeps it for debugging
@@ -1003,6 +1258,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         if report.passed:
             p.qa_passed = True
             notice = "B11 · Master Cursor: 100% PASSED — cả 4 bài kiểm tra đều đạt." + also
+            if pending and pending["kind"] == "compose":
+                pending["kept"] = True
             accept = getattr(deps.build, "compare", None)
             if p.mode == BuildMode.CLONE and p.clone and accept:
                 # Next pass: the 1:1 acceptance against the reference link (b11_accept).
@@ -1015,8 +1272,37 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 if c := await critic(p.session_id, context):
                     p.design_score = c.overall
                     p.design_critique = [f"{i.where}: {i.problem} → {i.fix}" for i in c.issues]
-                    write_artifact(p, "CRITIQUE.md", render_markdown(c))
+                    critique_md = render_markdown(c)
+                    write_artifact(p, "CRITIQUE.md", critique_md)
                     notice += f" Chấm thẩm mỹ: {c.overall:.1f}/10."
+                    if pending and pending["kind"] == "refine":
+                        pending["after"] = c.overall
+                        if c.overall < pending["before"] + MIN_GAIN:  # not better: back to the graded page before it
+                            pending["kept"] = False
+                            pending["why"] = "score"
+                            await deps.build.write_style_layer(p.session_id, p.selected_page or "", kept_css(p),
+                                                               step=Step.B11_MASTER_QA)
+                            p.design_score, p.design_critique = pending["before"], pending["critique"]
+                            write_artifact(p, "CRITIQUE.md", pending["critique_md"])
+                            notice += f" Không tốt hơn bản trước nên giữ bản trước ({p.design_score:.1f}/10)."
+                        else:
+                            pending["kept"] = True
+                            notice += f" Tăng từ {pending['before']:.1f} nhờ chỉnh theo nhận xét."
+                    rounds = sum(1 for r in p.style_rounds if r["kind"] == "refine")
+                    if (styling(p) and p.design_score < REFINE_TARGET and rounds < MAX_REFINES
+                            and not (pending and pending.get("kept") is False)):
+                        patch = await asyncio.to_thread(deps.stylist.refine, p.design_critique, await style_context(p),
+                                                        p.sections_planned)
+                        if patch:
+                            p.style_rounds.append({"kind": "refine", "css": patch.css, "notes": patch.notes, "kept": None,
+                                                   "before": p.design_score, "critique": p.design_critique,
+                                                   "critique_md": critique_md, "qa_summary": p.qa_summary})
+                            await deps.build.write_style_layer(p.session_id, p.selected_page or "",
+                                                               kept_css(p, with_pending=True), step=Step.B11_MASTER_QA)
+                            p.qa_passed = False
+                            return {"pipeline": p, "notice": notice + f" Dưới {REFINE_TARGET:.0f}: art director sửa "
+                                                             f"{len(patch.notes) or 'các'} điểm theo nhận xét (vòng {rounds + 1}), "
+                                                             "rồi kiểm tra và chấm lại."}
             # Clone mode: how close the rebuild is to the reference (same reader on both pages).
             measure = getattr(deps.build, "fidelity", None)
             if p.mode == BuildMode.CLONE and p.clone and measure:
@@ -1144,12 +1430,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             v = p.clone_verdict
             mark = {"success": "✅", "close": "🟡", "failed": "❌"}.get(v["status"], "")
             verdict = f"{mark} {v['title']}. " + verdict
-        options = [{"label": f"Dựng trang tiếp theo: {pending[0].title}", "value": {"action": "next", "page": pending[0].slug},
-                    "primary": True, "sent": f"Đang lập kế hoạch cho “{pending[0].title}” — duyệt trong Studio."}] if pending else []
-        options.append({"label": "Tinh chỉnh trang này", "value": {"action": "refine"}, "feedback": True,
-                        "placeholder": "Ví dụ: tông tối hơn, khoảng cách gọn hơn, đổi màu nhấn sang xanh lá",
-                        "submit": "Gửi góp ý", "sent": "Đã nhận góp ý — duyệt lại kế hoạch trong Studio."})
-        await deps.build.handover(p.session_id, options)
+        await deps.build.handover(p.session_id, handover_options(p))
         answer = interrupt(Question(
             step="B12", kind="handover", key="handover", allow_free_text=True,
             recommended=pending[0].slug if pending else None,
@@ -1175,7 +1456,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": "Bạn ghi rõ điều muốn tinh chỉnh trong Studio giúp mình nhé (ví dụ: đổi sang tông tối)."}
         changes = feedback_changes(agent, fb, p.pillars)
         for pillar, value in changes.items():
-            setattr(p.pillars, pillar, value)
+            setattr(p.pillars, pillar, value or None)
         p.plan_feedback.append(fb)
         p.refine_current_page()
         return {"pipeline": p, "notice": feedback_notice(changes)}
@@ -1215,17 +1496,45 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
 
 
 class PipelineRunner:
-    """Session-facing API used by the WebSocket server."""
+    """Session-facing API used by the WebSocket server.
 
-    def __init__(self, deps: Deps | None = None):
-        self.graph = build_graph(deps)
+    With `db_path`, every checkpoint is written to SQLite, so a session survives a backend restart
+    (the Studio keeps its session id): the graph is compiled on first use, inside the running loop.
+    Without it, sessions live in memory (tests, one-off scripts)."""
+
+    def __init__(self, deps: Deps | None = None, db_path: Path | None = None, checkpointer=None):
+        self.deps = deps
+        self.db_path = None if checkpointer is not None else db_path
+        # `checkpointer`: a ready saver (Clone sessions mirrored to Supabase, clone/checkpoints.py)
+        self._graph = None if self.db_path else build_graph(deps, checkpointer=checkpointer)
+        self._conn = None
+        self._lock = asyncio.Lock()
+        self._recovered: set[str] = set()
+
+    async def graph(self):
+        if self._graph is None:
+            async with self._lock:
+                if self._graph is None:
+                    import aiosqlite
+                    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+                    self.db_path.parent.mkdir(parents=True, exist_ok=True)
+                    self._conn = await aiosqlite.connect(str(self.db_path))
+                    saver = AsyncSqliteSaver(self._conn, serde=SERDE)
+                    await saver.setup()
+                    self._graph = build_graph(self.deps, checkpointer=saver)
+        return self._graph
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
 
     @staticmethod
     def _config(session_id: str) -> dict:
         return {"configurable": {"thread_id": session_id}, "recursion_limit": 200}
 
     async def snapshot(self, session_id: str) -> dict:
-        snap = await self.graph.aget_state(self._config(session_id))
+        snap = await (await self.graph()).aget_state(self._config(session_id))
         values = snap.values or {}
         pipeline = values.get("pipeline") if isinstance(values, dict) else None
         if isinstance(pipeline, dict):
@@ -1236,17 +1545,45 @@ class PipelineRunner:
                 "finished": not snap.next and pipeline is not None}
 
     async def start(self, session_id: str) -> dict:
-        snap = await self.graph.aget_state(self._config(session_id))
+        graph = await self.graph()
+        snap = await graph.aget_state(self._config(session_id))
         if not snap.values:
-            await self.graph.ainvoke({"pipeline": PipelineState(session_id=session_id)}, self._config(session_id))
+            self._recovered.add(session_id)  # new in this process: nothing to recover
+            await graph.ainvoke({"pipeline": PipelineState(session_id=session_id)}, self._config(session_id))
         return await self.snapshot(session_id)
+
+    async def interrupted(self, session_id: str) -> bool:
+        """True once per process for a saved session whose run stopped between two steps (the backend
+        was restarted mid-build): it has no question for the user and is not finished."""
+        if session_id in self._recovered:
+            return False
+        self._recovered.add(session_id)
+        snap = await self.snapshot(session_id)
+        return snap["pipeline"] is not None and snap["question"] is None and not snap["finished"]
+
+    async def continue_run(self, session_id: str, on_progress: Any = None) -> dict:
+        """Carry on an interrupted run. A build is restarted from B8 (the dev server and browser died
+        with the old process); the documents, approval and earlier pages are kept."""
+        graph = await self.graph()
+        snap = await self.snapshot(session_id)
+        p: PipelineState = snap["pipeline"]
+        if p.step in (Step.B8_DESIGN, Step.B9_DEVELOP, Step.B10_INTEGRATE, Step.B11_MASTER_QA):
+            p = p.model_copy(deep=True)
+            p._reset_build()
+            p.step = Step.B8_DESIGN
+            await graph.aupdate_state(self._config(session_id), {
+                "pipeline": p, "notice": "Máy chủ vừa khởi động lại: dựng lại trang từ bước B8, kế hoạch đã duyệt giữ nguyên."})
+        return await self._run(session_id, None, on_progress)
 
     async def answer(self, session_id: str, value: Any, on_progress: Any = None) -> dict:
         """Resume with the user's answer. `on_progress(snapshot)` is awaited after every node,
         so long B8-B10 runs stream section-by-section progress to the Studio."""
         # LangGraph cannot resume with None; nodes treat "" as "skipped".
-        async for _ in self.graph.astream(Command(resume="" if value is None else value),
-                                          self._config(session_id), stream_mode="updates"):
+        return await self._run(session_id, Command(resume="" if value is None else value), on_progress)
+
+    async def _run(self, session_id: str, command: Any, on_progress: Any) -> dict:
+        graph = await self.graph()
+        async for _ in graph.astream(command, self._config(session_id), stream_mode="updates"):
             if on_progress:
                 snap = await self.snapshot(session_id)
                 if snap["question"] is None and not snap["finished"]:

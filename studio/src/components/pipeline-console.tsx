@@ -98,6 +98,7 @@ export type PipelineState = {
   heal_history: { iteration: number; failures: string[] }[];
   heal_rules: string[];
   escalated_to_user: boolean;
+  section_reviews?: Record<string, { name: string; files: string[]; ok: boolean; score: number; issues: string[]; fixed: number; tries: number; first_score: number }>;
   page_routes: Record<string, string>;
   motion_effects: string[];
   handover_closed: boolean;
@@ -139,6 +140,10 @@ type Snapshot = {
   tools: string[];
   clarity_score: number;
   running: boolean;
+  /** Why the AI is paused (402 credit used up, 401 bad key); null when it works. */
+  ai_down?: string | null;
+  /** Files sent from the chat bar are stored (Supabase configured). */
+  cloud_files?: boolean;
   web_search?: boolean; // the backend can search the web (an OpenRouter model is configured)
 };
 type Source = { title: string; url: string };
@@ -410,6 +415,14 @@ export function PipelineConsole() {
 
   const persistAndSend = async (payload: Record<string, unknown>, consumeText = false) => {
     if (busy || assetTools.busy || status !== "open") return false;
+    if (snap?.cloud_files === false && assetTools.pending === 0) {
+      // No Supabase on this backend: words go straight over the socket. Only files need the store.
+      if (payload.type === "clone_source") saveCloneDraft("", false);
+      if (consumeText) setDraft("");
+      setBusy(true);
+      send(payload);
+      return true;
+    }
     const id = await assetTools.commit(payload, consumeText);
     if (!id) return false;
     if (payload.type === "clone_source") saveCloneDraft("", false);
@@ -630,7 +643,8 @@ export function PipelineConsole() {
                     <Assistant key={i}>
                       {question.kind === "handover" && <BuildPanel state={snap!.state} notice={null} running={false} />}
                       <QuestionCard key={it.sig} question={question} notice={it.note} state={snap!.state}
-                        busy={busy || assetTools.busy || status !== "open"} onAnswer={answer} chatMode={chatOpen} attachments={assetTools} />
+                        busy={busy || assetTools.busy || status !== "open"} onAnswer={answer} chatMode={chatOpen} attachments={assetTools}
+                        cloudFiles={snap?.cloud_files === true} />
                     </Assistant>
                   ) : (
                     <Assistant key={i}>
@@ -659,6 +673,13 @@ export function PipelineConsole() {
             </div>
             <div className="shrink-0 px-4 pb-4 pt-2">
               <div className="mx-auto w-full max-w-3xl">
+                {snap?.ai_down && (
+                  // Never let a page built by the rules pass for one written by the AI.
+                  <p role="status" className="mb-2 rounded-xl border border-line bg-elevated px-3 py-2 text-sm text-fg-2">
+                    <span className="font-medium text-danger">AI đang tạm dừng.</span> {snap.ai_down} Trong lúc này trang được dựng bằng luật có sẵn,
+                    chữ là chữ mẫu theo ngành.
+                  </p>
+                )}
                 <ChatComposer value={draft} onChange={setDraft} onSubmit={() => submit(draft)} disabled={!chatOpen} busy={busy || assetTools.busy} attachments={assetTools}
                   search={cloneMode ? undefined : searchMode}
                   placeholder={cloneRefine ? "Ghi góp ý để tinh chỉnh trang này (vd: tông tối hơn, khoảng cách gọn hơn)…"

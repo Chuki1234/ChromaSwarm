@@ -8,12 +8,14 @@ the real implementation. Tests inject a fake with the same methods.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlparse
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -27,8 +29,12 @@ from chromaswarm.agents.planner import Section
 from chromaswarm.attachments import AttachmentStore
 from chromaswarm.design.dept import TokenChange, TokenFile, fix_contrast, repair
 from chromaswarm.developer.content import PageCopy, copy_for
+from chromaswarm.developer.order import order_file
+from chromaswarm.developer.site import SiteInfo, site_file
+from chromaswarm.developer.nextjs import routes_file
 from chromaswarm.developer.nextjs import (WorkspaceFile, content_file, heal_file, images_file, match_file, motion_file,
-                                         page_file, render_section, scaffold, skeleton, wireframe_file)
+                                         page_file, render_section, scaffold, skeleton, style_file, style_pages,
+                                         wireframe_file)
 from chromaswarm.clone import components as cmp
 from chromaswarm.clone import motion as motion_probe
 from chromaswarm.clone.motion_check import build_report as motion_report
@@ -36,7 +42,7 @@ from chromaswarm.clone.reader import analyse as analyse_reference
 from chromaswarm.playwright_engine.style_dna_scraper import SETTLE_JS
 from chromaswarm.mcp_motion.client import MotionEffect, build_effects
 from chromaswarm.mcp_motion.server import pick_effect
-from chromaswarm.developer.workspace import TOKENS_PATH, DevServer, Workspace
+from chromaswarm.developer.workspace import STYLE_PATH, TOKENS_PATH, DevServer, Workspace
 from chromaswarm.playwright_engine import user_browser as tabs
 from chromaswarm.engines.design_spec import DesignSpec
 from chromaswarm.playwright_engine.swarm import Agent, ColorReading, Finding, SwarmOverlay, design_pass
@@ -84,7 +90,7 @@ class BuildRuntime(Protocol):
     async def check_section(self, session: str, section_id: str, spec: DesignSpec) -> SectionCheck: ...
     async def integrate(self, session: str, planned: list[str]) -> IntegrationReport: ...
     async def heal(self, session: str, rules: list[str], contrast: list[dict]) -> list[TokenChange]: ...
-    async def master_qa(self, session: str, spec: DesignSpec) -> QaReport: ...
+    async def master_qa(self, session: str, spec: DesignSpec, creative: bool = False) -> QaReport: ...
     # optional: async def critique(self, session: str, context: str = "") -> Critique | None
     # optional: async def fidelity(self, session: str, reference_url: str, shots: Path | None = None) -> Fidelity | None
     async def close(self, session: str) -> None: ...
@@ -95,8 +101,7 @@ class _Session:
     workspace: Workspace
     server: DevServer
     pw: Playwright | None = None
-    browser: Browser | None = None  # headless, Chroma's own: clean pages for measuring, scoring and drawing
-    window: Browser | None = None  # a visible window of Chroma's own, only when no tab of the user's browser opens
+    browser: Browser | None = None  # holds the build page when it is not a tab: Chroma's own window, or headless
     page: Page | None = None  # the build page the user watches
     url: str = ""
     browser_note: str = ""  # why the build runs in its own window instead of a tab (said once)
@@ -121,10 +126,13 @@ class _Session:
     ref_names: dict[str, str] = field(default_factory=dict)
     ref_page: str = ""
     match: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    shot_pages: dict[int, Page] = field(default_factory=dict)  # clean tabs for the section eye, by width
+    checker: Browser | None = None  # hidden browser for checks; closed when the checks of a step pass
+    fluid: bool = False  # the window's tab follows the window size (handover) instead of the fixed build size
     page_bg: str | None = None
 
 
-CREATE_ONLY = {"app/heal.css", "app/motion.css", "app/match.css"}  # accumulate across pages and heal loops
+CREATE_ONLY = {"app/heal.css", "app/motion.css", "app/match.css", "app/style.css", "content/motion.ts"}  # accumulate across pages and heal loops
 
 
 HANDOVER_BAR_JS = r"""(options) => {
@@ -186,6 +194,32 @@ HANDOVER_BAR_JS = r"""(options) => {
     bar.appendChild(b);
   }
   document.body.appendChild(host);
+}"""
+
+
+OUTLINE_JS = r"""() => {
+  const line = (el, depth) => {
+    const cls = [...el.classList].filter(c => !c.startsWith('swarm')).slice(0, 4).join('.');
+    const kids = depth < 3 ? [...el.children].filter(k => !['SCRIPT', 'STYLE', 'svg', 'path'].includes(k.tagName)).slice(0, 6) : [];
+    const me = '  '.repeat(depth) + el.tagName.toLowerCase() + (cls ? '.' + cls : '');
+    return [me, ...kids.map(k => line(k, depth + 1))].join('\n');
+  };
+  return [...document.querySelectorAll('[data-swarm-section]')].map(sec => {
+    const r = sec.getBoundingClientRect();
+    return `## ${sec.dataset.swarmSection} (${Math.round(r.height)}px high)\n` + line(sec, 0).slice(0, 900);
+  }).join('\n');
+}"""
+
+
+# For a section's own picture: sticky / fixed elements outside it (the header) are laid out in place,
+# so they never cover the section the reviewer is judging.
+UNSTICK_JS = r"""(id) => {
+  const target = document.querySelector(`[data-swarm-section="${id}"]`);
+  for (const el of document.querySelectorAll('body *')) {
+    if (target && (target.contains(el) || el.contains(target))) continue;
+    const pos = getComputedStyle(el).position;
+    if (pos === 'sticky' || pos === 'fixed') el.style.setProperty('position', 'static', 'important');
+  }
 }"""
 
 
@@ -271,40 +305,111 @@ export async function GET() {
         s.base_url = await s.server.start(Step.B9_DEVELOP)
         url = s.base_url.rstrip("/") + (route if route != "/" else "")
         if s.page is None or s.page.is_closed():
-            await self._open_page(session, s, url)
+            await self._open_window(s, session, url)
         else:
             if tabs.in_tab(s.page):
                 await s.page.bring_to_front()
-            await s.page.evaluate("() => document.querySelector('chromaswarm-handover')?.remove()")
-            await s.page.goto(url)
+            with contextlib.suppress(PlaywrightError):  # the dev server may be reloading the page: the goto below replaces it
+                await s.page.evaluate("() => document.querySelector('chromaswarm-handover')?.remove()")
+            if s.fluid:  # the handover tab follows the window; measurements need the fixed desktop size again
+                await s.page.set_viewport_size(frame.viewport())
+                s.fluid = False
+            await self._goto(s.page, url)
             assert s.overlay
             await s.overlay.resume()  # a new build after B12: the swarm comes back
         s.url = url
         s.handed_over = False
         return url
 
-    async def _open_page(self, session: str, s: _Session, url: str) -> None:
-        """The build page the user watches: a new tab in their own browser; a window of Chroma's own when that
-        browser cannot be reached; headless when CHROMASWARM_HEADED=0."""
+    @staticmethod
+    async def _goto(page: Page, url: str) -> None:
+        """Rewriting the scaffold makes the dev server reload the open tab, which aborts a navigation started at
+        that moment (ERR_ABORTED): the same address is opened again once the reload is over."""
+        for attempt in range(3):
+            try:
+                await page.goto(url)
+                return
+            except PlaywrightError as e:
+                if attempt == 2 or "ERR_ABORTED" not in str(e) and "interrupted" not in str(e):
+                    raise
+                with contextlib.suppress(PlaywrightError):
+                    await page.wait_for_load_state("load", timeout=15000)
+                await asyncio.sleep(1)
+
+    async def import_uploads(self, session: str, files: list[Path]) -> list[str]:
+        """The user's uploaded photos and logo into public/images/; returns their paths in the app."""
+        ws = self._s(session).workspace
+        out = []
+        for f in files:
+            ws.copy_file(Step.B9_DEVELOP, f, f"public/images/{f.name}")
+            out.append(f"/images/{f.name}")
+        return out
+
+    def has_session(self, session: str) -> bool:
+        s = self._sessions.get(session)
+        return bool(s and s.page)
+
+    async def reopen(self, session: str, url: str, options: list[dict]) -> str | None:
+        """After a backend restart, a handed-over page (B12) is served and shown again: same app on
+        disk, same port when free, the handover buttons back in the window. Nothing is rewritten."""
+        s = self._s(session)
+        if s.page or not (s.workspace.root / "package.json").is_file():
+            return None
+        target = urlparse(url)
+        s.route = target.path or "/"
+        await s.workspace.install(Step.B9_DEVELOP)  # restarting the server the build step started
+        s.base_url = await s.server.start(Step.B9_DEVELOP, port=target.port)
+        new_url = s.base_url.rstrip("/") + (s.route if s.route != "/" else "")
+        await self._open_window(s, session, new_url, fluid=True)  # the user's window: no build tab first
+        await self.handover(session, options)
+        return new_url
+
+    async def _open_window(self, s: _Session, session: str, url: str, fluid: bool = False) -> None:
+        """The one page the user sees: a new tab in their own browser; a window of Chroma's own when that browser
+        cannot be reached; headless when CHROMASWARM_HEADED=0. A tab keeps the browser's size. Chroma's own page
+        is built at the run's frame (Design and QA measure at that size); `fluid`: sized by the window itself
+        (handover), so resizing it is real responsive."""
         if s.pw is None:
             s.pw = await async_playwright().start()
-        if s.browser is None:
-            s.browser = await s.pw.chromium.launch()
         page = await tabs.user_browser.open_tab() if self.headed else None
         in_tab = page is not None
-        if page is None and self.headed:
-            if tabs.enabled():
+        if page is None:
+            if self.headed and tabs.enabled():
                 s.browser_note = tabs.user_browser.note()
-            if s.window is None or not s.window.is_connected():
-                # A window sized to the page (the viewport + the browser frame): never a cut-off page or a
-                # blank strip beside it.
-                s.window = await s.pw.chromium.launch(
-                    headless=False, args=[f"--window-size={frame.width()},{frame.height() + 100}", "--window-position=0,0"])
-            page = await s.window.new_page(viewport=frame.viewport())
-        elif page is None:
-            page = await s.browser.new_page(viewport=frame.viewport())
-        s.page = page
+            if s.browser is None or not s.browser.is_connected():
+                # A visible window sized to the page (the viewport + the browser frame), at the top-left of the screen
+                s.browser = await s.pw.chromium.launch(
+                    headless=not self.headed,
+                    args=[f"--window-size={frame.width()},{frame.height() + 100}", "--window-position=0,0"] if self.headed else [])
+            page = await (s.browser.new_page(no_viewport=True) if fluid
+                          else s.browser.new_page(viewport=frame.viewport()))
+        s.page, s.url = page, url
+        s.fluid = fluid and not in_tab
+        await self._listen(s, session, page, in_tab)
+        await self._goto(page, url)
+        s.overlay = await SwarmOverlay.attach(page, instant=not self.headed, speed=self.speed)
 
+    async def _checker(self, s: _Session) -> Browser:
+        """A hidden browser for every check (section shots, critic, fidelity): nothing pops up on screen,
+        the user only ever sees the build / handover window."""
+        if s.checker is None or not s.checker.is_connected():
+            if s.pw is None:
+                s.pw = await async_playwright().start()
+            s.checker = await s.pw.chromium.launch(headless=True)
+        return s.checker
+
+    async def release_checks(self, session: str) -> None:
+        """A step's checks passed: close its hidden tabs and browser (they reopen if a later step needs them)."""
+        s = self._sessions.get(session)
+        if not s:
+            return
+        s.shot_pages.clear()
+        if s.checker:
+            with contextlib.suppress(Exception):
+                await s.checker.close()
+            s.checker = None
+
+    async def _listen(self, s: _Session, session: str, page: Page, in_tab: bool = False) -> None:
         def console(m) -> None:
             if m.type != "error" or _missing_there_too(s, m):
                 return
@@ -321,14 +426,12 @@ export async function GET() {
         page.on("console", console)
         page.on("pageerror", page_error)
         await page.expose_binding("__chromaswarmChoice", lambda _src, value: self._choice(session, value))
-        await page.goto(url)
-        s.overlay = await SwarmOverlay.attach(page, instant=not self.headed, speed=self.speed)
 
     async def _ensure_page(self, session: str) -> _Session:
         """The user may close Chroma's tab at any time: open it again before working in it."""
         s = self._s(session)
         if s.page and s.url and s.page.is_closed():
-            await self._open_page(session, s, s.url)
+            await self._open_window(s, session, s.url, fluid=s.handed_over)
         return s
 
     def browser_note(self, session: str) -> str:
@@ -338,8 +441,7 @@ export async function GET() {
 
     async def _clean_errors(self, s: _Session) -> list[str]:
         """Console errors of the built page in a browser without any extension."""
-        assert s.browser
-        page = await s.browser.new_page(viewport=frame.viewport())
+        page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         found: list[str] = []
         page.on("console", lambda m: found.append(m.text) if m.type == "error" and not _missing_there_too(s, m) else None)
         page.on("pageerror", lambda e: found.append(str(e)))
@@ -369,6 +471,11 @@ export async function GET() {
         await self._scenes(session, written[-1])
         self._write_component(s, written[-1], section_copy, page, keep=[w.id for w in written])
         s.workspace.write(Step.B9_DEVELOP, page_file(written, page, route))
+        if copy.order:  # the form the page's main button opens (developer/order.py)
+            s.workspace.write(Step.B9_DEVELOP, order_file(copy.order))
+            s.workspace.write(Step.B9_DEVELOP, routes_file(copy.routes))
+            if copy.site:
+                s.workspace.write(Step.B9_DEVELOP, site_file(SiteInfo(**copy.site)))
 
     async def _scenes(self, session: str, section: Section) -> None:
         """Clone, the user's own page: what its rebuilt 3D scenes need before the section is written — the
@@ -512,7 +619,7 @@ export async function GET() {
         sketched at B2; reference sketch | rebuild sketch per screen, and how much of each reference section's
         sketched area the rebuild covers."""
         s = await self._ensure_page(session)
-        if not (s.page and s.browser):
+        if not s.page:
             return None
         async with self._reading(s) as view:
             return await self._sketch_check(view, ref_boxes, ref_comps, out_dir, final)
@@ -520,7 +627,7 @@ export async function GET() {
     async def _sketch_check(self, s: _Session, ref_boxes: dict[str, dict], ref_comps: dict[str, list[dict]],
                             out_dir: Path, final: bool) -> dict:
         from chromaswarm.clone import sketch
-        assert s.page and s.browser
+        assert s.page
         with contextlib.suppress(Exception):
             await self._home(s, wait_until="load", timeout=30000)
         await self._at_top(s)
@@ -537,7 +644,7 @@ export async function GET() {
         built_shot = await s.page.screenshot(full_page=True, type="jpeg", quality=70, scale="css")
         (out_dir / "built.jpg").write_bytes(built_shot)
         ref_shot_path = out_dir / "reference.jpg"
-        ctx = await s.browser.new_context(viewport=frame.viewport())
+        ctx = await (await self._checker(s)).new_context(viewport=frame.viewport())
         try:
             page = await ctx.new_page()
             result["pairs"] = await sketch.sketch_pairs_built(page, ref_svg, built_svg, max(ref_h, built_h), out_dir,
@@ -623,10 +730,10 @@ export async function GET() {
         """The session as measurements and photographs read it. A tab of the user's browser may be resized at
         any time (and has its scroll bar, extensions, their sign-in), so in that case they come from a hidden
         page at the run's frame, like the reference's reading: both are then measured alike."""
-        if not (s.browser and s.page and s.url and tabs.in_tab(s.page)):
+        if not (s.page and s.url and tabs.in_tab(s.page)):
             yield s
             return
-        page = await s.browser.new_page(viewport=frame.viewport())
+        page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         try:
             await page.goto(s.url, wait_until="load", timeout=45000)
             with contextlib.suppress(Exception):
@@ -726,6 +833,22 @@ export async function GET() {
         return SectionCheck(section=section_id, match_before=before.score, match_after=after.score, tuned=tuned,
                             components=len(mine), crews=crews_used)
 
+    async def motion_js(self, session: str, page: str, section_id: str, effects: list[str]) -> list[str]:
+        """GSAP / Three.js effects for a Creative section: listed in content/motion.ts, played by
+        components/Motion.tsx. Returns the effects written."""
+        from chromaswarm.developer.motion_js import motion_config, parse_config
+        if not self.motion_enabled or not effects:
+            return []
+        s = self._s(session)
+        path = "content/motion.ts"
+        pages = parse_config(s.workspace.read(path)) if (s.workspace.root / path).exists() else {}
+        pages.setdefault(page or "index", {})[section_id] = effects
+        s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path=path, content=motion_config(pages)))
+        if s.overlay:
+            await s.overlay.move(Agent.MOTION, f'[data-swarm-section="{section_id}"]')
+            await s.overlay.note(Agent.MOTION, f"B8.1 · GSAP / Three.js: {', '.join(effects)}")
+        return effects
+
     async def _wait_for(self, s: _Session, selector: str, timeout_ms: int = 30000) -> bool:
         assert s.page
         with contextlib.suppress(Exception):
@@ -770,7 +893,8 @@ export async function GET() {
             await asyncio.sleep(1.0)  # HMR applies the stylesheet
             report = (await design_pass(s.overlay, spec.typography, sections=[section_id])).sections[0]
             leftover = report.findings
-        await s.overlay.clear()
+        with contextlib.suppress(PlaywrightError):  # the next section's write may reload the page meanwhile
+            await s.overlay.clear()
         factory = None
         if s.ref_components.get(section_id):
             try:
@@ -838,8 +962,61 @@ export async function GET() {
             errors = list(dict.fromkeys(errors + await self._clean_errors(s)))
         return IntegrationReport(missing=missing, console_errors=errors, open=report.findings)
 
+    # -------------------------------------------------------------- art director (stylist)
+    async def outline(self, session: str) -> str:
+        """Compact DOM outline of the page's sections (tags and classes, no text) for the art director."""
+        s = self._s(session)
+        if not s.page:
+            return ""
+        return await s.page.evaluate(OUTLINE_JS)
+
+    async def write_style_layer(self, session: str, page: str, css: str, step: Step = Step.B10_INTEGRATE) -> None:
+        s = self._s(session)
+        current = s.workspace.read(STYLE_PATH) if (s.workspace.root / STYLE_PATH).exists() else ""
+        pages = style_pages(current)
+        pages[page or "index"] = css
+        s.workspace.write(step, style_file(pages))
+        if s.page:
+            await asyncio.sleep(1.0)  # HMR applies the stylesheet
+
+    # -------------------------------------------------------------- B9 eyes (qa/section_eye.py)
+    async def section_shots(self, session: str, section_id: str, folder: Path, tag: str) -> dict | None:
+        """The section alone at 1440 and 375, on clean tabs (no overlay, reduced motion), saved as JPEGs.
+        Returns {"images": [desktop, mobile data URIs], "files": [names], "overflow": phone page wider than the screen}."""
+        s = self._s(session)
+        if not (s.page and s.base_url):
+            return None
+        url = s.base_url.rstrip("/") + (s.route if s.route != "/" else "")
+        folder.mkdir(parents=True, exist_ok=True)
+        out: dict = {"images": [], "files": [], "overflow": False}
+        for width, height, name in ((1440, 900, "desktop"), (375, 812, "mobile")):
+            page = s.shot_pages.get(width)
+            if page is None or page.is_closed():
+                page = await (await self._checker(s)).new_page(viewport={"width": width, "height": height},
+                                                                reduced_motion="reduce")
+                s.shot_pages[width] = page
+            try:
+                await page.goto(url, wait_until="load", timeout=45000)
+                with contextlib.suppress(Exception):
+                    await page.wait_for_load_state("networkidle", timeout=8000)
+                await page.evaluate(UNSTICK_JS, section_id)
+                el = page.locator(f'[data-swarm-section="{section_id}"]').first
+                await el.scroll_into_view_if_needed(timeout=5000)
+                await page.wait_for_timeout(400)
+                data = await el.screenshot(type="jpeg", quality=72, timeout=15000)
+            except Exception as e:  # noqa: BLE001 — looking never stops a build
+                log.warning("section shot %s/%s failed: %s", section_id, name, e)
+                return None
+            file = f"{section_id}-{tag}-{name}.jpg"
+            (folder / file).write_bytes(data)
+            out["files"].append(file)
+            out["images"].append("data:image/jpeg;base64," + base64.b64encode(data).decode())
+            if width == 375:
+                out["overflow"] = await page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+        return out
+
     # -------------------------------------------------------------- B11
-    async def master_qa(self, session: str, spec: DesignSpec) -> QaReport:
+    async def master_qa(self, session: str, spec: DesignSpec, creative: bool = False) -> QaReport:
         s = await self._ensure_page(session)
         assert s.page and s.overlay
         await self._home(s)
@@ -849,8 +1026,7 @@ export async function GET() {
         s.console_errors.clear()
         bench = None
         if tabs.in_tab(s.page):  # the other widths are tested out of sight: the user's tab keeps its size
-            assert s.browser
-            bench = await s.browser.new_page(viewport=frame.viewport())
+            bench = await (await self._checker(s)).new_page(viewport=frame.viewport())
         try:
             if bench:
                 await bench.goto(s.url, wait_until="load", timeout=45000)
@@ -858,7 +1034,8 @@ export async function GET() {
                     await bench.wait_for_load_state("networkidle", timeout=8000)
                 await self._sections_drawn(s, page=bench)
             report = await run_master_qa(s.page, s.overlay, spec.typography, errors=s.console_errors,
-                                         instant=not self.headed, clone=bool(s.ref_components), bench=bench)
+                                         instant=not self.headed, creative=creative,
+                                         clone=bool(s.ref_components), bench=bench)
             if s.source_snapshot:
                 report = await self._against_original(s, spec, report)
             return report
@@ -870,8 +1047,7 @@ export async function GET() {
 
     async def _hidden_qa(self, s: _Session, url: str, spec: DesignSpec, rebuilt: bool) -> QaReport:
         """Master QA on a hidden page at the run's frame (the original, or the copy under the same conditions)."""
-        assert s.browser
-        page = await s.browser.new_page(viewport=frame.viewport())
+        page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         errors: list[str] = []
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" and not _missing_there_too(s, m) else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -911,9 +1087,9 @@ export async function GET() {
     async def critique(self, session: str, context: str = "") -> Critique | None:
         """Design critic on a clean tab: the build tab carries the swarm overlay, which must not be graded."""
         s = self._s(session)
-        if not (s.browser and s.page):
+        if not s.page:
             return None
-        page = await s.browser.new_page(viewport=frame.viewport())
+        page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         url = (s.base_url or s.page.url).rstrip("/") + (s.route if s.route != "/" else "")
         try:
             # The build tab may still be re-compiling (dev server HMR) and abort the first load: retry once.
@@ -938,10 +1114,11 @@ export async function GET() {
         """Clone mode: read the reference and the rebuilt page with the same reader (clean tabs, no
         overlay) and score how close they are. `shots` also saves both full-page screenshots there."""
         s = self._s(session)
-        if not (s.browser and s.page):
+        if not s.page:
             return None
         url = (s.base_url or s.page.url).rstrip("/") + (s.route if s.route != "/" else "")
-        pages = [await s.browser.new_page(viewport=frame.viewport()) for _ in range(2)]
+        checker = await self._checker(s)
+        pages = [await checker.new_page(viewport=frame.viewport()) for _ in range(2)]
         try:
             snaps = []
             for page, target, name in zip(pages, (reference_url, url), ("original", "clone")):
@@ -986,8 +1163,7 @@ export async function GET() {
 
     async def _built_motion(self, s: _Session, url: str, boxes: dict[str, dict]) -> dict[str, list[str]]:
         """Effects the rebuilt page really has, found the same way as on the reference."""
-        assert s.browser
-        page = await s.browser.new_page(viewport=frame.viewport())
+        page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         try:
             await page.goto(url, wait_until="load", timeout=45000)
             with contextlib.suppress(Exception):
@@ -1013,7 +1189,7 @@ export async function GET() {
         the Master visits each pair (red flag where they still differ), both sections are photographed for
         the side-by-side view, measurable differences are tuned into match.css."""
         s = await self._ensure_page(session)
-        if not (s.browser and s.page and s.overlay):
+        if not (s.page and s.overlay):
             return None
         url = (s.base_url or s.page.url).rstrip("/") + (s.route if s.route != "/" else "")
         names = {sec.id: sec.name for sec in sections}
@@ -1026,9 +1202,9 @@ export async function GET() {
         ref = await tabs.user_browser.open_tab() if tabs.in_tab(s.page) else None
         shown = ref is not None
         if ref is None:
-            ctx = await (s.window or s.browser).new_context(viewport=frame.viewport())
+            ctx = await (s.browser or await self._checker(s)).new_context(viewport=frame.viewport())
             ref = await ctx.new_page()
-        ref_read = await s.browser.new_page(viewport=frame.viewport()) if shown else ref
+        ref_read = await (await self._checker(s)).new_page(viewport=frame.viewport()) if shown else ref
         try:
             await open_settled(ref_read, reference_url)
             if shown:
@@ -1131,6 +1307,15 @@ export async function GET() {
             return
         await s.overlay.clear()
         await s.overlay.handover()
+        await self.release_checks(session)  # every check is done: no hidden tab outlives the handover
+        if self.headed and s.browser and not s.fluid and not tabs.in_tab(s.page):  # a tab already follows the window
+            # The build tab has a fixed 1440×900 viewport: replace it with ONE tab sized by the window itself.
+            build_page = s.page
+            await self._open_window(s, session, build_page.url, fluid=True)
+            with contextlib.suppress(Exception):
+                await s.page.wait_for_load_state("networkidle", timeout=15000)
+            await s.overlay.handover()
+            await build_page.close()
         await s.page.evaluate(HANDOVER_BAR_JS, options)
         await s.page.bring_to_front()
         s.handed_over = True
@@ -1142,7 +1327,7 @@ export async function GET() {
         if s.page:
             with contextlib.suppress(Exception):
                 await tabs.user_browser.close_tab(s.page)
-        for browser in (s.window, s.browser):
+        for browser in (s.checker, s.browser):
             if browser:
                 with contextlib.suppress(Exception):
                     await browser.close()

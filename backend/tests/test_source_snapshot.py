@@ -153,7 +153,7 @@ def test_master_qa_of_a_saved_page_is_judged_against_the_original(tmp_path):
     async def run():
         s = runtime._s("s1")
         try:
-            await runtime._open_page("s1", s, servers[1][1])
+            await runtime._open_window(s, "s1", servers[1][1])
             s.url, s.source_snapshot, s.source_url = servers[1][1], True, servers[0][1]
             report = await runtime.master_qa("s1", spec)
             same = QaReport(tests=report.tests)
@@ -186,7 +186,7 @@ def test_a_measured_page_has_its_lazy_pictures_loaded(tmp_path):
     async def run():
         s = runtime._s("s1")
         try:
-            await runtime._open_page("s1", s, url)
+            await runtime._open_window(s, "s1", url)
             before = await s.page.evaluate("document.images[0].complete")
             await runtime._at_top(s)
             return before, await s.page.evaluate("[document.images[0].naturalWidth, scrollY]")
