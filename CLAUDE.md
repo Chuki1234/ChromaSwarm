@@ -90,10 +90,12 @@ pages one page at a time. Full spec: `docs/00_HANDOFF_CLAUDE.md` and
 
 ## Commands
 
-Model benchmark (`chromaswarm/bench/`, docs/08_MODEL_BENCHMARK.md): each model writes the page itself from the
-same brief (screenshot tiles + the reference's DESIGN.md, read once rule-based and cached); scored by the Clone
-build's own measures (conformance = main score, pixel, fidelity, Master QA), never by a model. `fake` = grey
-blocks at the measured heights: free dry run and the floor. `--max-cost` caps the OpenRouter spend.
+Model benchmark (`chromaswarm/bench/`, docs/08_MODEL_BENCHMARK.md): the OUTPUT asked for is a 100% clone of the
+reference's interface. Each model writes the page itself from the same brief (screenshot tiles + the reference's
+DESIGN.md, read once rule-based and cached), then up to `--rounds` repair rounds with the items that still differ
+and the Master QA failures; scored by the Clone build's own measures (conformance with effects measured, Master
+QA → the Clone verdict SUCCESS / CLOSE / FAILED), never by a model; ranked by SUCCESS, then CLOSE, then match.
+`fake` = grey blocks (floor); `--baseline` = Chroma Clone itself built from the same reading. `--max-cost` caps spend.
 
 Shared Creative/Clone attachments: `chromaswarm/attachments.py` + HTTP endpoints
 in `main.py`, Studio `components/attachments.tsx` (the `useAttachments` hook: drafts,

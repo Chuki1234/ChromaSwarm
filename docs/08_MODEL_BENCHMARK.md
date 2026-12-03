@@ -1,86 +1,95 @@
-# So sánh model: model tự viết code clone trang mẫu
+# So sánh model: model nào clone trang đề bài tới 100% giao diện
 
-Mục tiêu: có số liệu để chọn model cho bộ công cụ, dựa trên việc model nào biến một trang mẫu thành
-code Next.js giống trang đó nhất. Mã nguồn ở `backend/chromaswarm/bench/`, test ở
+Mục tiêu: có số liệu để chọn model cho bộ công cụ Clone, dựa trên việc model nào biến một trang đề bài thành
+code Next.js **giống 100% giao diện** của trang đó. Mã nguồn ở `backend/chromaswarm/bench/`, test ở
 `backend/tests/test_bench.py`.
 
 ```sh
 cd backend
-uv run python -m chromaswarm.bench --sites linear,kyoto-demo,paulgraham --runs 2 \
-  --models sonnet,qwen-max,qwen-flash,fake --max-cost 8
+uv run python -m chromaswarm.bench --sites <tên trong clone/suite.json> --runs 2 --rounds 3 \
+  --models sonnet,qwen-max,qwen-flash,fake --baseline --refresh-refs --max-cost 25
 ```
 
-## Vì sao đo "model tự viết code"
+## Yêu cầu OUTPUT
 
-Trong pipeline Clone, bố cục, màu, chữ và khoảng cách do code đo rồi dựng lại. Model chỉ gọi tên vùng
-đọc thiếu (`clone/sketch.py`) và viết chữ mẫu, nên đổi model trong pipeline gần như không đổi bản clone.
-Bài đo này cho mỗi model tự viết trang để đo đúng năng lực của model.
+Bản clone phải giống **100% giao diện** của trang đề bài. Dùng đúng định nghĩa phán quyết của Clone
+(`clone/verdict.py`):
 
-## Đề bài (giống hệt cho mọi model)
+| Kết quả | Điều kiện |
+|---|---|
+| **ĐẠT (100%)** | Khớp **mọi mục** DESIGN.md của trang đề bài (section, chiều cao, đệm, từng component: vị trí, kích thước, kiểu chữ, màu, nền, bo góc; **hiệu ứng đo thật trên trang**) **và** qua Master QA (bản Clone) |
+| **GẦN ĐẠT** | Qua Master QA và khớp ≥90% số mục |
+| **CHƯA ĐẠT** | Còn lại; trang không chạy được cũng tính là chưa đạt, 0% |
 
-- `refs.py` đọc trang mẫu **một lần, không dùng model**: chạy pipeline Clone theo luật tới B7 để lấy
-  `design.json` và DESIGN.md, rồi chụp toàn trang ở khổ 1440, cắt ô cao 1600px (tối đa 10 ô). Kết quả
-  được cache ở `workspaces/_bench/refs/<site>/`; `--refresh-refs` để đọc lại.
-- Model nhận: các ô ảnh chụp, danh sách section theo thứ tự (id, tên, kiểu, y, chiều cao) và DESIGN.md.
-- Yêu cầu (`codegen.SYSTEM`):
-  - trả hai khối code `app/page.tsx` và `app/bench.css`;
-  - mỗi section bọc trong `data-swarm-section="<id>"`;
-  - ảnh dùng `/placeholder.svg`, chữ mẫu cùng độ dài (không chép chữ hay ảnh, CLAUDE.md quyết định 11);
-  - chỉ import `react`, `next/link`, `next/font/google` và `./bench.css`.
-- Thiết lập chung: temperature 0.2, reasoning tắt nếu model cho phép, tối đa 32k token ra (hoặc thấp hơn
-  nếu model giới hạn), timeout 600s.
-- Trang không chạy được (lỗi biên dịch, lỗi render, vi phạm luật code): gửi lỗi lại để sửa **đúng một lần**.
+Chữ và ảnh của trang người khác không tính, vì không được chép (CLAUDE.md quyết định 11). 100% là về giao diện.
+
+**Xếp hạng model theo thứ tự:**
+1. số lượt ĐẠT;
+2. số lượt ĐẠT + GẦN ĐẠT;
+3. % khớp DESIGN.md ở vòng tốt nhất (trung bình ± độ lệch);
+4. chi phí và số vòng cần để đạt.
+
+### Thay đổi cách xếp hạng (2026-11-30)
+
+Bản 1 xếp hạng theo điểm tổng 50% khớp DESIGN.md + 30% giống ảnh + 10% chạy được + 10% qua QA, chốt trước
+khi có kết quả. Ngày 2026-11-30, người dùng chốt yêu cầu OUTPUT là clone **100%** giao diện. Vì vậy cách xếp
+hạng đổi sang theo ĐẠT như trên. Lý do là yêu cầu OUTPUT, **không phải** do đã xem kết quả đợt thử. Điểm tổng cũ
+vẫn được báo trong phần tham khảo.
+
+## Cách chạy một lượt
+
+1. **Vòng 0:** model nhận ảnh chụp trang đề bài (khổ 1440, cắt ô) + danh sách section + DESIGN.md, viết
+   `app/page.tsx` và `app/bench.css`. Nếu trang không chạy được, model được gửi lỗi để sửa **một lần**.
+2. **Vòng 1–3** (`--rounds`): nếu chưa ĐẠT, model nhận DESIGN.md + **các mục còn lệch** (ví dụ "Tiêu đề h1
+   (96, 344): cỡ chữ 60→48px", "thiếu trên bản dựng") + **lỗi Master QA** + code hiện tại, rồi trả lại đủ hai
+   file. Trang được chấm lại. Không gửi lại ảnh, vì mỗi mục lệch đã ghi số đích.
+3. Dừng sớm khi ĐẠT. Nếu bản sửa không chạy được, giữ vòng tốt nhất trước đó và kết thúc lượt.
+4. Mỗi lượt tính theo **vòng tốt nhất**. `results.json` giữ điểm của từng vòng.
+
+Khối xám (`fake`) không có vòng sửa. Mọi model khác dùng chung thiết lập: temperature 0.2, reasoning tắt nếu
+model cho phép, tối đa 32k token ra, timeout 600s.
+
+## Đề bài
+
+- `refs.py` đọc trang đề bài **một lần, không dùng model** và không dùng kho file đính kèm: chạy pipeline Clone
+  theo luật tới B7 để lấy `design.json` và DESIGN.md, chụp toàn trang, cắt ô. Kết quả được cache ở
+  `workspaces/_bench/refs/<site>/`; `--refresh-refs` để đọc lại. `BRIEF.md` là đề nguyên văn gửi cho model.
+- `codegen.SYSTEM` nói rõ đích 100%, **dung sai chấm từng mục** (vị trí ±24px, rộng ±16px hoặc 15%, cỡ chữ
+  ±1px, độ đậm đúng bậc, màu gần bằng, bo góc ±2px, chiều cao section ±10%, đệm ±16px), các hiệu ứng phải dựng,
+  và yêu cầu QA (tương phản, không tràn ngang, vùng bấm ≥48px trên điện thoại, focus).
+- Luật về chữ và ảnh: chữ mẫu cùng độ dài, ảnh `/placeholder.svg` đúng kích thước. Chỉ import `react`,
+  `next/link`, `next/font/google`, `./bench.css`.
 - Code do model viết chạy trên máy này (`next dev`), nên được kiểm tra trước khi chạy: chặn package lạ,
   `process`, `require`, `fetch`, `eval`, `import()`, và `url()` ra ngoài Google Fonts.
 
-## Chấm điểm (code có sẵn, không model nào chấm)
+## Chấm (code của dự án, không model nào chấm)
 
-| Chỉ số | Cách đo | Ghi chú |
-|---|---|---|
-| Khớp DESIGN.md (%) | `clone/conformance.check`: section, chiều cao, đệm, từng component (vị trí, rộng, cao, cỡ / độ đậm chữ, màu chữ, nền, bo góc), hiệu ứng | **Chỉ số chính** |
-| Giống ảnh chụp (%) | `clone/sketch.compare_pixels`: ô có nội dung trên hai ảnh chụp, từng section | Chỉ số chính thứ hai |
-| Độ giống toàn trang (/100) | `clone/fidelity.score`: cấu trúc, tỉ lệ chiều cao, độ dài, bề rộng, màu và cỡ chữ gốc | Dễ đạt điểm cao: khối xám đúng chiều cao đã đạt 87 trên `paulgraham` |
-| Đủ section, đúng thứ tự | id `data-swarm-section` | |
-| Qua Master QA (Clone) | `qa/master.run_master_qa(clone=True)` | Đo lỗi (tương phản, vùng bấm, tràn khung), không đo độ giống; trang trống cũng qua |
-| Chạy được, cần sửa | trạng thái HTTP, lỗi trên trình duyệt | |
-| Chi phí, token, thời gian | `usage` của OpenRouter | |
+| Chỉ số | Cách đo |
+|---|---|
+| Khớp DESIGN.md (%) | `clone/conformance.check` với **hiệu ứng đo thật** (`harness.built_effects`, cùng cách `runtime._built_motion` kiểm bản dựng của Clone). Bản 1 chưa đo hiệu ứng nên các mục hiệu ứng luôn được tính là khớp |
+| Qua Master QA | `qa/master.run_master_qa(clone=True)`, tối đa 30 lỗi chi tiết được gửi cho vòng sửa |
+| Phán quyết | `harness.verdict`, cùng ngưỡng với `clone/verdict.judge` |
+| Tham khảo | Giống ảnh chụp (`sketch.compare_pixels`), độ giống toàn trang (`fidelity.score`), điểm tổng cũ |
 
-### Điểm tổng
+## Mốc so sánh
 
-Trọng số chốt ngày 2026-11-30, **trước khi** có kết quả của model nào (`report.WEIGHTS`):
-
-| Thành phần | Trọng số |
-|---|---:|
-| Khớp DESIGN.md (%) | 50% |
-| Giống ảnh chụp (%) | 30% |
-| Chạy được (100 hoặc 0) | 10% |
-| Qua Master QA (100 hoặc 0) | 10% |
-
-Điểm tổng tính cho từng lượt, rồi lấy trung bình ± độ lệch theo model. Độ giống toàn trang không nằm
-trong điểm tổng, vì khối xám đúng chiều cao đã đạt điểm cao, nên chỉ để tham khảo. Muốn đổi trọng số thì
-ghi rõ ngày đổi và lý do, và không đổi sau khi đã xem kết quả của đợt đang so.
-
-Trang không chạy được tính 0 ở các chỉ số giống. `fake` là model giả, không gọi API: mỗi section là một
-khối xám đúng chiều cao đo được. Nó cho chạy khô miễn phí và là **mức sàn**: model nào không vượt xa
-`fake` thì chưa thật sự clone được.
+- `fake`: khối xám đúng chiều cao từng section, **mức sàn**.
+- `chroma-clone` (`--baseline`): **pipeline Clone hiện tại** (luật, không model) dựng tiếp từ **đúng bản đọc**
+  dùng làm đề, nên id section khớp nhau. Trang dựng xong được chấm bằng cùng hàm. Đã đối chiếu: điểm bài đo
+  trùng với phán quyết của chính pipeline (`pipeline_pct` trong `baseline.json`).
 
 ## Kết quả
 
 Mỗi đợt chạy ghi vào `workspaces/_bench/runs/<thời gian>/`:
-- `report.md`: tổng hợp từng model (trung bình ± độ lệch), theo từng trang, các lượt hỏng;
-- `results.json`: toàn bộ số liệu;
-- mỗi lượt có câu trả lời của model, hai file code, `original.png`, `clone.png` và `compare.jpg`.
+- `report.md`: xếp hạng, tổng hợp, khớp theo vòng, theo trang, tham khảo, lượt hỏng;
+- `results.json`: toàn bộ số liệu, kể cả từng vòng;
+- mỗi lượt có `round-N/` với câu trả lời, hai file code và ảnh so sánh.
 
-`uv run python -m chromaswarm.bench --rerender <thư mục đợt chạy>` tạo lại `report.md` từ `results.json`,
-không gọi model và không đo lại.
-
-`BRIEF.md` trong `workspaces/_bench/refs/<site>/` là đề nguyên văn (phần hệ thống và phần chữ) gửi cho model.
+`uv run python -m chromaswarm.bench --rerender <thư mục đợt chạy>` tạo lại báo cáo từ `results.json`.
 
 ## Giới hạn
 
-- Đề có DESIGN.md với số đo cụ thể: bài đo xem model biến đề thiết kế thành code đúng tới đâu, không chỉ
-  nhìn ảnh rồi đoán.
-- Bộ chấm là code của chính dự án và chưa được kiểm chứng độc lập. Luôn xem kèm `compare.jpg`.
-- 3 trang × 2 lượt chỉ là đợt thử. Muốn kết luận cần chạy đủ 10 trang của `clone/suite.json` × 3 lượt.
-- Trang mẫu là trang thật, có thể thay đổi giữa lúc đọc thiết kế và lúc chụp ảnh. Đề được cache để mọi
-  model thấy cùng một bản.
+- Đề có DESIGN.md với số đo cụ thể: bài đo xem model biến đề thiết kế thành code đúng tới đâu.
+- Bộ chấm là code của chính dự án và chưa được kiểm chứng độc lập. Luôn xem kèm ảnh so sánh.
+- Trang đề bài là trang thật và có thể thay đổi giữa các lần đọc. Đề được cache để mọi model thấy cùng một bản.
+- Mỗi vòng sửa gửi lại toàn bộ code, nên chi phí tăng theo số vòng.
