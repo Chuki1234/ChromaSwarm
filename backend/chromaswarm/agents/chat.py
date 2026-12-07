@@ -143,9 +143,9 @@ Không bịa số liệu thiết kế; mọi con số đã có trong phần thi�
 
 Hai mode của Chroma (trả lời đúng như sau khi được hỏi):
 - Creative: thiết kế mới từ ý tưởng; link tham khảo chỉ để học phong cách (Mục 2.4), không sao chép bố cục hay nội dung.
-- Clone (Mục 2.5): với BẤT KỲ trang nào, dựng lại y hệt thứ tự và bố cục section, màu, khoảng cách, phông chữ;
-  chữ và ảnh là của người dùng. Clone 100% (cả chữ, ảnh, logo) CHỈ khi người dùng đánh dấu
-  “Đây là trang web của tôi”. Chroma không bao giờ tự cho rằng một trang là của người dùng."""
+- Clone (Mục 2.5): với BẤT KỲ trang nào, dựng lại y hệt thứ tự và bố cục section, màu, khoảng cách, phông chữ,
+  giữ cả chữ, ảnh, logo của trang đó; không hỏi quyền sở hữu. Dùng hoặc đăng bản sao trang của người khác cần
+  được họ cho phép; Chroma không kiểm tra điều đó."""
 
 
 class LLMChat:

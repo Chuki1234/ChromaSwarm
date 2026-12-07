@@ -135,17 +135,17 @@ Khi nhận được **Ảnh chụp màn hình** (và **Link URL** do người d�
 > Bảng trên là luật của **Creative mode**. Ở **Clone mode**, các thành phần trong cột "Bị cấm" được mở khóa theo Mục 2.5.
 
 ### 2.5. Clone mode — Dựng lại y hệt trang mẫu (Ngoại lệ của Mục 2.4, Dùng ở Bước 1 → Bước 6)
-Clone mode là chế độ duy nhất cho phép model sao chép trang mẫu. Người dùng phải **chủ động chọn Clone mode ở Bước 1** và gửi **Link URL + mô tả trang web của họ**. Mức sao chép phụ thuộc vào việc người dùng có xác nhận đó là trang web của chính họ hay không:
+Clone mode là chế độ duy nhất cho phép sao chép trang mẫu. Người dùng phải **chủ động chọn Clone mode ở Bước 1** và gửi **Link URL** (mô tả là tuỳ chọn).
 
-| Mức | Điều kiện | Model được sao chép |
-| :--- | :--- | :--- |
-| **Clone cấu trúc** (mặc định) | Người dùng KHÔNG đánh dấu “Đây là trang web của tôi” | Thứ tự khối và kiểu bố cục của từng section y hệt trang mẫu, hệ màu, nhiệt độ màu, mật độ khoảng cách, phông chữ (nếu có bộ chữ tiếng Việt), cách xử lý bề mặt. **Văn bản, tên thương hiệu, logo và hình ảnh** dùng nội dung của người dùng — không lấy từ trang mẫu. |
-| **Clone 100%** | Người dùng đánh dấu “Đây là trang web của tôi” (ví dụ chuyển web cũ của họ sang Next.js) | Toàn bộ cột “Bị cấm” ở Mục 2.4: cấu trúc và thứ tự khối, văn bản, tên thương hiệu, logo, hình ảnh gốc. |
+Bản dựng giữ **nguyên trang mẫu**: thứ tự và bố cục section, hệ màu, phông chữ, khoảng cách, hiệu ứng, và cả **văn bản, tên thương hiệu, logo, hình ảnh, tài nguyên**. Hệ thống không hỏi và không kiểm tra quyền sở hữu trang.
 
-Quy tắc bắt buộc ở cả hai mức:
-1. Xác nhận quyền sở hữu do **người dùng tự đánh dấu**; model không bao giờ tự suy ra một trang là của người dùng.
-2. Khi không có xác nhận, bộ đọc trang **không lấy bất kỳ nội dung chữ hay ảnh nào** ra khỏi trang mẫu — chỉ số đo bố cục và phong cách.
-3. Clone mode **vẫn qua đủ các cổng chặn**: duyệt kế hoạch ở Bước 7, chuẩn màu – chữ – lưới 8pt ở Chương 2, và 4 bài kiểm thử của Cursor Lớn Nhất ở Chương 5. Trang dựng lại phải đạt chuẩn như một trang Creative.
+> [!IMPORTANT]
+> Dùng hoặc đăng công khai bản sao của trang người khác cần được chủ trang cho phép. Việc đó do người dùng chịu trách nhiệm.
+
+Quy tắc bắt buộc:
+1. Clone mode **vẫn qua cổng duyệt kế hoạch** ở Bước 7 và 4 bài kiểm thử của Cursor Lớn Nhất ở Chương 5 (bỏ qua các quy tắc phong cách nội bộ mà trang mẫu cố ý khác).
+2. Trang được lưu nguyên bản thì đối chiếu với chính trang gốc: lỗi trang gốc cũng có được ghi lại, không tính là lỗi dựng và không tự sửa giao diện.
+3. Nút và link giữ đường dẫn của trang gốc; các trang đích và phần xử lý phía máy chủ không được dựng lại, phải nói rõ cho người dùng.
 4. Section nào trang mẫu có mà hệ thống chưa dựng được, model dựng bằng kiểu gần nhất và ghi rõ trong `PLAN.md`.
 
 ### 2.5b. Kho bố cục Hero & Nhịp Section

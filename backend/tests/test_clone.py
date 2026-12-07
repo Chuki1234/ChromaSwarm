@@ -1,4 +1,7 @@
-"""Clone mode: reading a reference page, the B1-B7 flow, and owned-site content."""
+"""Clone mode: reading a reference page, the B1-B7 flow, and the page's own content.
+
+A Clone keeps the reference's words, pictures and brand, whoever owns the page; nobody is asked.
+"""
 
 import asyncio
 from pathlib import Path
@@ -6,7 +9,6 @@ from pathlib import Path
 from chromaswarm.agents.planner import Interactive, Section, page_sections
 from chromaswarm.clone.reader import CloneAnalysis, analyse, classify, sections_from_blocks
 from chromaswarm.developer.content import build_copy
-from chromaswarm.developer.photos import CDN
 from chromaswarm.state_machine.graph import Deps, PipelineRunner
 from chromaswarm.state_machine.pipeline_state import Step
 
@@ -45,9 +47,9 @@ def test_section_ids_are_unique_and_a_header_is_always_present():
     assert [s.id for s in secs] == ["site-header", "hero", "split-5-7", "split-5-7-2"]
 
 
-def test_reading_someone_elses_page_returns_no_content():
+def test_every_page_is_read_with_its_content_whoever_owns_it():
     a = asyncio.run(analyse(DEMO, owned=False))
-    assert a.content is None  # the reader never returned text, links or images
+    assert a.content["sections"]["hero"]["heading"] == "Nội thất gỗ sồi, làm chậm để dùng lâu"
     assert [s.structure for s in a.sections][:2] == ["sticky-bar", "hero-text"]  # the fixture hero has no visual
     assert a.pillars["theme"] == "editorial-luxury"  # serif headings on the reference
     assert a.pillars["color"].startswith("warm-paper #")  # warm neutrals + its accent colour
@@ -129,7 +131,7 @@ def test_unreachable_link_goes_back_to_the_link_question(tmp_path):
     assert "Không mở được trang" in snap["notice"]
 
 
-def test_owned_clone_uses_the_sites_own_copy_and_photos(tmp_path):
+def test_clone_uses_the_sites_own_copy_and_photos_without_asking(tmp_path):
     content = {"site_title": "Gốm Mộc · Trang chủ", "sections": {
         "site-header": {"structure": "sticky-bar", "logo": "Gốm Mộc",
                         "nav": [["Gốm Mộc", "/"], ["Sản phẩm", "/san-pham"], ["Liên hệ", "#lien-he"]],
@@ -142,10 +144,9 @@ def test_owned_clone_uses_the_sites_own_copy_and_photos(tmp_path):
                    "items": [{"title": "Bát men lam", "note": "Đường kính 12cm", "price": "180.000₫"},
                              {"title": "Đĩa men rạn", "note": "Đường kính 20cm", "price": "250.000₫"}]}}}
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(content)))
-    snap = asyncio.run(drive(runner, "c4", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": True}]))
-    assert snap["question"]["key"] == "clone_owner_confirm" and "Gốm Mộc" in snap["question"]["text"]
-    p = asyncio.run(runner.answer("c4", "confirm"))["pipeline"]
-    assert p.clone.owner_confirmed is True
+    snap = asyncio.run(drive(runner, "c4", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))
+    p = snap["pipeline"]
+    assert p.step is Step.B7_APPROVAL and snap["question"]["kind"] == "approval" and p.clone.owner_confirmed is None
     copy = build_copy(p)
     assert copy.brand == "Gốm Mộc" and copy.headline == "Gốm làm tay, nung củi" and copy.cta == "Nhắn tin đặt hàng"
     assert [i.name for i in copy.items] == ["Bát men lam", "Đĩa men rạn"] and copy.items[0].price == "180.000₫"
@@ -155,12 +156,11 @@ def test_owned_clone_uses_the_sites_own_copy_and_photos(tmp_path):
     assert all(i.name not in ("Sản phẩm", "Liên hệ", "Gốm làm tay, nung củi") for i in copy.items)
 
 
-def test_not_owned_clone_keeps_the_users_own_copy(tmp_path):
+def test_a_clone_never_adds_stock_photos(tmp_path):
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader({"site_title": "X", "sections": {}})))
-    p = asyncio.run(drive(runner, "c5", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": False}]))["pipeline"]
-    # nothing is read from a site that is not theirs: only topic-matched stock photos
-    assert p.clone.content is None
-    assert all(u.startswith(CDN) for u in build_copy(p).images)
+    p = asyncio.run(drive(runner, "c5", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))["pipeline"]
+    assert p.clone.content == {"site_title": "X", "sections": {}}
+    assert build_copy(p).images == []  # a reference with no pictures stays without them
 
 
 def test_unclear_domain_is_asked_not_guessed_in_clone_mode(tmp_path):
@@ -187,7 +187,7 @@ def test_style_dna_reads_oklch_colours():
 def test_product_md_states_the_clone_level_and_plan_flags_approximations(tmp_path):
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader()))
     p = asyncio.run(drive(runner, "c7", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": False}]))["pipeline"]
-    assert "Clone cấu trúc" in p.product_md and "§2.5" in p.product_md
+    assert "chữ, ảnh, logo của trang mẫu" in p.product_md and "§2.5" in p.product_md
     secs = sections_from_blocks([feat(h1=True, images=1), feat(text_len=900)])
     assert "khối nội dung gần nhất" in secs[-1].content  # an unmatched block is flagged in PLAN.md
 
@@ -197,6 +197,7 @@ def test_design_md_shows_the_clone_policy_not_the_anti_cloning_boundary(tmp_path
                                  scrape=_fake_dna))
     p = asyncio.run(drive(runner, "c8", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))["pipeline"]
     assert "Clone mode (FRONTEND_STANDARDS §2.5)" in p.design_md
+    assert "copy, brand name, logo, images and links reproduce the reference" in p.design_md
     assert "Ranh giới chống sao chép" not in p.design_md
 
 
@@ -331,11 +332,7 @@ def test_text_only_hero_and_narrow_column_are_kept(monkeypatch):
     assert "đo từ trang mẫu" in render_design_md(spec)
 
 
-def test_exact_copy_request_is_explained_once_never_asked(tmp_path):
-    from chromaswarm.clone.reader import wants_exact_copy
-    assert wants_exact_copy("yêu cầu giống hoàn toàn 100% từ giao diện đến effect")
-    assert wants_exact_copy("copy y hệt trang này") and not wants_exact_copy(PROMPT)
-    exact = PROMPT + ", giống 100% trang mẫu"
+def test_clone_goes_straight_to_the_plan_and_says_it_keeps_the_content(tmp_path):
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader({"sections": {}})))
     notices: list[str] = []
 
@@ -346,19 +343,19 @@ def test_exact_copy_request_is_explained_once_never_asked(tmp_path):
     async def run():
         await runner.start("e1")
         await runner.answer("e1", "clone")
-        return await runner.answer("e1", {"url": "https://gom-moc.vn", "prompt": exact, "owned": False}, seen)
-    snap = asyncio.run(run())
-    p = snap["pipeline"]
-    # No question about ownership: most people clone someone else's page. Straight on to the plan.
-    assert p.step.value == "B7" and p.clone.exact_requested and p.clone.owned is False and p.clone.content is None
-    assert any("không được chép" in n and "template" in n for n in notices)
+        return await runner.answer("e1", {"url": "https://gom-moc.vn", "prompt": PROMPT}, seen)
+    p = asyncio.run(run())["pipeline"]
+    assert p.step.value == "B7"
+    assert any("Giữ nội dung, hình ảnh, logo và tài nguyên của trang gốc" in n for n in notices)
 
 
-def test_declining_ownership_at_confirmation_drops_the_read_content(tmp_path):
-    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader({"site_title": "Gốm Mộc", "sections": {}})))
-    asyncio.run(drive(runner, "d1", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": True}]))
-    p = asyncio.run(runner.answer("d1", "structure"))["pipeline"]
-    assert p.clone.owned is False and p.clone.content is None and p.clone.owner_confirmed is False
+def test_the_old_ownership_flag_changes_nothing(tmp_path):
+    for sid, owned in (("d1", True), ("d2", False)):
+        runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader({"site_title": "Gốm Mộc", "sections": {}})))
+        snap = asyncio.run(drive(runner, sid, ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": owned}]))
+        p = snap["pipeline"]
+        assert snap["question"]["kind"] == "approval" and p.clone.content["site_title"] == "Gốm Mộc"
+        assert build_copy(p).brand == "Gốm Mộc"
 
 
 def test_reading_notice_lists_what_will_not_match():
@@ -370,7 +367,7 @@ def test_reading_notice_lists_what_will_not_match():
                                         content="Dựng lại từ section #2 — chưa có mẫu đúng kiểu, dựng bằng khối nội dung gần nhất (§2.5 quy tắc 4)")])
     limits = " | ".join(clone_limits(a))
     assert "font Switzer được giữ" in limits and "Be Vietnam Pro" in limits and "font Brand Sans là font riêng" in limits
-    assert "1 section" in limits and "của bạn" in limits
+    assert "1 section" in limits and "của bạn" not in limits  # words and pictures are not a limit: they are kept
 
 
 def test_reference_fonts_are_kept_with_a_vietnamese_fallback():
@@ -405,7 +402,7 @@ def StyleDNA_stub():
     return dna()
 
 
-def test_picture_led_reference_warns_and_takes_the_users_photos_and_words(tmp_path):
+def test_picture_led_reference_is_not_asked_for_the_users_own_photos(tmp_path):
     import base64
     from chromaswarm.clone.content_slots import image_slots, needs_content, save_images
     from chromaswarm.state_machine.pipeline_state import Domain
@@ -431,34 +428,9 @@ def test_picture_led_reference_warns_and_takes_the_users_photos_and_words(tmp_pa
                                       "margins": "airy"})
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=reader))
     snap = asyncio.run(drive(runner, "pc1", ["clone", {"url": "https://alex.example"}]))
-    q = snap["question"]
-    assert q["kind"] == "clone_content" and "không chép ảnh và nội dung" in q["text"] and "6 chỗ đặt ảnh" in q["text"]
-    assert [o["value"] for o in q["options"]] == ["hero", "feature-showcase", "bento"]
-    snap = asyncio.run(runner.answer("pc1", {"images": [{"slot": "hero", "data": png}],
-                                             "texts": {"name": "Minh Anh Studio", "headline": "Thiết kế phần mềm B2B",
-                                                       "projects": "Cổng đặt tour\nQuản lý đội tàu", "evil": "x"}}))
     p = snap["pipeline"]
-    assert p.step.value == "B7" and len(p.clone.user_images) == 1 and "evil" not in p.clone.user_texts
-    copy = build_copy(p)
-    assert copy.brand == "Minh Anh Studio" and copy.headline == "Thiết kế phần mềm B2B" and copy.images == [f"/media/{p.clone.user_images[0]}"]
-    assert [c.name for c in copy.cards[:2]] == ["Cổng đặt tour", "Quản lý đội tàu"]
-    from chromaswarm.attachments import AttachmentStore
-    assert len(AttachmentStore(tmp_path, "pc1").list()) == 1 and p.domain is Domain.PORTFOLIO
-    assert not (tmp_path / "pc1" / "uploads").exists()
-
-
-def test_skipping_the_content_step_keeps_the_template_samples(tmp_path):
-    secs = [Section(id="hero", name="Hero", structure="full-bleed-image", content="x", count=1),
-            Section(id="gallery", name="G", structure="gallery", content="x", count=8)]
-
-    async def reader(url, owned):
-        return CloneAnalysis(url=url, title="Gallery", owned=False, sections=secs, media_share=0.5,
-                             pillars={"theme": "warm-organic", "layout": "catalog", "color": "light", "margins": "balanced"})
-    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=reader))
-    asyncio.run(drive(runner, "pc2", ["clone", {"url": "https://g.example"}]))
-    p = asyncio.run(runner.answer("pc2", {"images": [], "texts": {}}))["pipeline"]
-    assert p.step.value == "B7" and p.clone.content_asked and not p.clone.user_images
-    assert build_copy(p).brand.startswith("[")
+    assert snap["question"]["kind"] == "approval" and p.step.value == "B7"
+    assert not p.clone.content_asked and p.domain is Domain.PORTFOLIO
 
 
 def test_clone_spec_is_built_at_b2_and_a_section_skipped_at_b7_leaves_the_plan(tmp_path):

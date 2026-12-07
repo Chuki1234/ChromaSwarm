@@ -61,7 +61,7 @@ def test_rows_that_open_are_an_faq_only_when_they_ask_questions():
     assert "feature-accordion" in ids and "faq" in ids
 
 
-def test_brief_covers_every_part_and_says_what_is_not_cloned():
+def test_brief_covers_every_part_and_says_what_is_cloned():
     clone = CloneSource(
         url="https://example.com/", title="Example", lang="en", fonts=[{"family": "Lexend"}],
         sections=[{"id": "hero", "name": "Hero", "structure": "split-7-5"},
@@ -93,8 +93,8 @@ def test_brief_covers_every_part_and_says_what_is_not_cloned():
     assert "| 96 / " in md or "96 /" in md  # hero side margin measured
     assert "×2" in md  # the same picture shown twice
     assert "link hỏng (404)" in md
-    assert "CloneSpec" in md and "| 2 hình | Hình |" in md  # pictures grouped: replaced by placeholders
-    assert "lời và tên người thật" in md and "| Icon |" in md and "### ⛔ Không dựng (skip)" in md
+    assert "CloneSpec" in md and "| 2 hình | Hình |" in md  # pictures grouped
+    assert "Giữ nguyên nội dung trang nguồn" in md and "| Icon |" in md and "### ✅ Dựng giống (copy)" in md
     assert "radial" in md and "Lexend" in md
 
 
@@ -115,12 +115,12 @@ def _spec_clone(**kw):
                       {"effect": "parallax", "section": "blog", "label": "Parallax", "how": "…", "params": {"distance_px": 30}},
                       {"effect": "marquee-vertical", "section": "faq", "label": "Cột chạy dọc", "how": "…", "params": {"cycle_s": 30}}],
             "controls": [{"section": "hero", "kind": "button", "top": 600, "left": 96, "w": 190, "h": 48,
-                          "action": {"kind": "internal", "target": "/auth", "role": "đăng nhập / đăng ký"}},
+                          "href": "https://example.com/auth", "action": {"kind": "internal", "target": "/auth", "role": "đăng nhập / đăng ký"}},
                          {"section": "hero", "kind": "link", "top": 640, "left": 320, "w": 80, "h": 20,
-                          "action": {"kind": "same-page", "target": "#faq"}},
+                          "href": "https://example.com/#faq", "action": {"kind": "same-page", "target": "#faq"}},  # as read: absolute
                          {"section": "faq", "kind": "button", "top": 1000, "left": 700, "w": 536, "h": 84, "action": {"kind": "toggle"}},
                          {"section": "blog", "kind": "link", "top": 1900, "left": 100, "w": 60, "h": 20,
-                          "action": {"kind": "external", "target": "x.com"}}]})
+                          "href": "https://x.com/someone", "action": {"kind": "external", "target": "x.com"}}]})
     base.update(kw)
     return CloneSource(**base)
 
@@ -129,7 +129,8 @@ def test_spec_decides_hrefs_layers_and_effects_the_build_uses():
     from chromaswarm.clone.spec import build_spec
     spec = build_spec(_spec_clone())
     hero = spec.controls("hero")
-    assert {c["href"] for c in hero} == {"#dang-ky", "#faq"}  # sign-up → named placeholder; in-page link → rebuilt section
+    assert {c["href"] for c in hero} == {"https://example.com/auth", "#faq"}  # the source's own page; in-page stays in-page
+    assert spec.controls("blog")[0]["href"] == "https://x.com/someone"
     assert hero[0]["y"] == 600 and hero[0]["x"] == 96  # section-relative box, for matching the rendered control
     assert spec.goal == "đăng nhập / đăng ký"
     layers = spec.layers("hero")
@@ -174,7 +175,7 @@ def test_the_build_follows_the_spec_links_and_painted_layers():
     words: dict = {}
     code = render_section(sec, build_copy(PipelineState(session_id="s", raw_prompt="x")), "clone", content=words).content
     hrefs = [v for k, v in words["hero"].items() if k.startswith("href")]
-    assert sorted(hrefs) == ["#dang-ky", "#faq"]  # the unmatched link stays "#"
+    assert sorted(hrefs) == ["#faq", "https://example.com/auth"]  # the unmatched link stays "#"
     assert 'className="m-paint m-paint-0" aria-hidden="true"' in code and "linear-gradient(100deg, red, transparent)" in code
     assert "@keyframes cs-paint-hero-0" in code and "translateY(540px)" in code and "1000ms linear" in code
     assert "prefers-reduced-motion" in code

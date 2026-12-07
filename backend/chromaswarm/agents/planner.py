@@ -438,7 +438,7 @@ def design_inputs(state: PipelineState, project_name: str, dna: StyleDNA | None 
         motion_effects=effects, style_dna=dna,
         heading_font=clone.heading_font if clone else (state.brief or {}).get("heading_font"),
         body_font=clone.body_font if clone else (state.brief or {}).get("body_font"),
-        clone_level=("full" if clone.owned else "structure") if clone else None,
+        clone=bool(clone),
         content_width=clone.content_width if clone else None,
         font_sources=clone.fonts if clone else [],
         lang=page_lang(state), layout_style=p.layout_style or None, mark="" if clone else mark_for(f"{state.raw_prompt or ''} {(state.real_content or {}).get('offer') or ''}"),
@@ -477,9 +477,8 @@ def render_product_md(state: PipelineState, project_name: str, seed_note: str | 
     clone = state.clone if state.selected_page == CLONE_PAGE else None
     for r in state.references:
         if clone and r.url == clone.url:
-            level = ("Clone 100% — người dùng xác nhận đây là trang của họ: sao chép cấu trúc, chữ, ảnh"
-                     if clone.owned else "Clone cấu trúc — thứ tự và bố cục section y hệt; chữ, ảnh là của người dùng")
-            lines.append(f"- Trang mẫu (Clone mode, FRONTEND_STANDARDS §2.5): {r.url} — {level}.")
+            lines.append(f"- Trang mẫu (Clone mode, FRONTEND_STANDARDS §2.5): {r.url} — dựng lại cấu trúc, chữ, ảnh, logo "
+                         "của trang mẫu. Dùng hoặc đăng bản sao trang của người khác cần được họ cho phép.")
         else:
             lines.append(f"- Tham khảo: {r.url or r.screenshot_path} — chỉ học Design DNA, không sao chép bố cục.")
     if clone:

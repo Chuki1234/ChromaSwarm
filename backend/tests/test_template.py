@@ -4,7 +4,7 @@ import io
 import zipfile
 
 from chromaswarm.agents.planner import Section
-from chromaswarm.developer.content import CLONE_PLACEHOLDERS, build_copy
+from chromaswarm.developer.content import build_copy
 from chromaswarm.developer.nextjs import content_file, images_file, render_section, scaffold
 from chromaswarm.developer.template import app_dir_for, template_zip
 from chromaswarm.state_machine.pipeline_state import CloneSource, Domain, PipelineState
@@ -47,13 +47,11 @@ def test_subpages_get_their_own_content_file():
     assert '"@/content/pdp"' in code and content_file("pdp", [(sec("hero", "hero-text"), words["hero"])]).path == "content/pdp.ts"
 
 
-def test_structure_clone_shows_placeholders_not_guessed_names():
-    s = state(selected_page="clone", clone=CloneSource(url="https://x.vn", owned=False))
-    copy = build_copy(s)
-    assert copy.brand == CLONE_PLACEHOLDERS["brand"] and copy.headline.startswith("[")
-    owned = state(selected_page="clone", clone=CloneSource(url="https://x.vn", owned=True,
-                                                           content={"site_title": "Gốm Mộc", "sections": {}}))
-    assert build_copy(owned).brand == "Gốm Mộc"
+def test_clone_shows_the_references_own_name_whoever_owns_it():
+    content = {"site_title": "Gốm Mộc", "sections": {}}
+    for owned in (False, True):
+        s = state(selected_page="clone", clone=CloneSource(url="https://x.vn", owned=owned, content=content))
+        assert build_copy(s).brand == "Gốm Mộc"
 
 
 def test_images_file_and_guide_are_part_of_the_scaffold(tmp_path):
@@ -100,9 +98,10 @@ def test_an_english_reference_is_rebuilt_in_english(tmp_path):
     from chromaswarm.developer.i18n import normalise
     from chromaswarm.engines.design_spec import build_design_spec
     assert normalise("en-US") == "en" and normalise("vi") == "vi" and normalise("de") == "en" and normalise(None) == "vi"
-    s = state(selected_page="clone", clone=CloneSource(url="https://x.com", lang="en-US"))
+    s = state(selected_page="clone", clone=CloneSource(url="https://x.com", lang="en-US",
+                                                       content={"site_title": "Studio North", "sections": {}}))
     copy = build_copy(s)
-    assert copy.lang == "en" and copy.brand == "[Your name]" and copy.nav[0] == "Work"
+    assert copy.lang == "en" and copy.brand == "Studio North" and copy.nav[0] == "Work"
     words: dict = {}
     code = ""
     for sid, kind in [("site-header", "sticky-bar"), ("hero", "hero-text"), ("testimonials", "testimonials"),

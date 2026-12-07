@@ -92,32 +92,25 @@ def hero(p):
     return next(s for s in p.clone.sections if s["id"] == "hero")
 
 
-def test_someone_elses_page_gets_frames_and_is_never_captured(tmp_path):
+def test_every_pages_scene_is_captured_and_rebuilt_without_asking(tmp_path):
     check, capture, calls = models_check(owned_scene=True)
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(), motion_check=check, scene_capture=capture))
-    p = asyncio.run(drive(runner, "m1", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))["pipeline"]
-    assert calls == [] and p.clone.scenes == []
+    snap = asyncio.run(drive(runner, "m1", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))
+    p = snap["pipeline"]
+    assert calls == [["hero-3d-1"]] and snap["question"]["kind"] == "approval"
+    model = hero(p)["models"][0]
+    assert model["mode"] == "scene" and model["scene"]["kind"] == "three"
+    assert next(i for i in p.clone.spec["items"] if i["kind"] == "model")["action"] == "copy"
+
+
+def test_a_canvas_that_could_not_be_captured_keeps_a_labelled_frame(tmp_path):
+    check, capture, calls = models_check(owned_scene=False)
+    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(), motion_check=check, scene_capture=capture))
+    p = asyncio.run(drive(runner, "m2", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))["pipeline"]
+    assert calls == [["hero-3d-1"]] and p.clone.scenes == []
     item = next(i for i in p.clone.spec["items"] if i["kind"] == "model")
     assert item["action"] == "replace" and item["data"]["x"] == 720 and "khung có nhãn" in item["replace_with"]
     assert hero(p)["models"][0]["mode"] == "frame" and hero(p)["models"][0]["w"] == 640
-
-
-def test_own_page_scene_is_rebuilt_and_declining_ownership_drops_it(tmp_path):
-    content = {"site_title": "Gốm Mộc", "sections": {"hero": {"structure": "split-7-5", "heading": "Gốm làm tay"}}}
-    check, capture, calls = models_check(owned_scene=True)
-    deps = Deps(artifacts_root=tmp_path, clone_reader=fake_reader(content), motion_check=check, scene_capture=capture)
-    runner = PipelineRunner(deps)
-    snap = asyncio.run(drive(runner, "m2", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": True}]))
-    assert calls == [["hero-3d-1"]] and snap["question"]["key"] == "clone_owner_confirm"
-    p = asyncio.run(runner.answer("m2", "confirm"))["pipeline"]
-    model = hero(p)["models"][0]
-    assert model["mode"] == "scene" and model["scene"]["kind"] == "three"
-    # Declined: the scene, the words and the photos go; the canvas falls back to a labelled frame.
-    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(content), motion_check=check, scene_capture=capture))
-    asyncio.run(drive(runner, "m3", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": True}]))
-    p = asyncio.run(runner.answer("m3", "structure"))["pipeline"]
-    assert p.clone.scenes == [] and hero(p)["models"][0]["mode"] == "frame"
-    assert next(i for i in p.clone.spec["items"] if i["kind"] == "model")["action"] == "replace"
 
 
 def test_measured_section_keeps_only_the_room_of_a_canvas_its_3d_layer_draws():
