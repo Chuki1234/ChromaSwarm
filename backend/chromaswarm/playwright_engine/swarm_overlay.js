@@ -58,6 +58,10 @@
     .hud { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 16px;
       border-radius: 999px; background: rgb(17 17 17 / .92); color: #fff; font-size: 12px; white-space: nowrap;
       border: 1px solid ${AGENTS.master.color}; }
+    .inspection { position:absolute; right:12px; top:12px; max-width:min(380px, calc(100vw - 24px));
+      max-height:45vh; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere;
+      padding:12px; border:1px solid ${AGENTS.master.color}; border-radius:8px;
+      background:rgb(17 17 17 / .95); color:white; font:12px/1.5 ui-monospace,monospace; }
   `;
 
   function ensure() {
@@ -82,7 +86,10 @@
   const sleep = ms => new Promise(r => setTimeout(r, cfg.instant ? 0 : ms / cfg.speed));
   // A hidden or covered window stops painting, so requestAnimationFrame never fires there: never wait
   // more than 50ms for a frame, or the whole build stalls while the Chromium window is out of sight.
-  const frame = () => new Promise(r => { requestAnimationFrame(() => r()); setTimeout(r, 50); });
+  const frame = () => new Promise(resolve => {
+    const timer = setTimeout(() => { cancelAnimationFrame(raf); resolve(); }, 50);
+    const raf = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+  });
 
   function arrow(color, size) {
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24"><path d="M3 2 L3 19 L8 14.5 L11.5 22 L14.5 20.6 L11 13.3 L18 13.3 Z"
@@ -121,12 +128,12 @@
     const x0 = c.x, y0 = c.y;
     const dist = Math.hypot(x - x0, y - y0);
     if (cfg.instant || dist < 1) { c.x = x; c.y = y; place(c); return; }
-    // Cubic Bezier with a sideways bow, so paths look hand-moved rather than linear.
-    const bow = Math.min(120, dist * 0.25) * (Math.random() < 0.5 ? -1 : 1);
+    // Short, predictable paths; inspection should not wait for theatrical cursor flights.
+    const bow = Math.min(24, dist * 0.06);
     const nx = -(y - y0) / dist, ny = (x - x0) / dist;
     const c1 = [x0 + (x - x0) * 0.3 + nx * bow, y0 + (y - y0) * 0.3 + ny * bow];
     const c2 = [x0 + (x - x0) * 0.7 + nx * bow * 0.4, y0 + (y - y0) * 0.7 + ny * bow * 0.4];
-    const duration = Math.min(1100, 260 + dist * 0.7) / cfg.speed;
+    const duration = Math.min(320, 100 + dist * 0.2) / cfg.speed;
     const t0 = performance.now();
     for (;;) {
       await frame();
@@ -153,25 +160,31 @@
   }
 
   function find(selector) {
-    const el = document.querySelector(selector);
-    if (!el) return null;
-    return el;
+    const search = root => {
+      const own = root.querySelector(selector); if (own) return own;
+      for (const e of root.querySelectorAll('*')) if (e.shadowRoot && !e.matches('chromaswarm-overlay')) {
+        const child = search(e.shadowRoot); if(child) return child;
+      }
+      return null;
+    };
+    return search(document);
   }
 
   async function reach(agent, selector) {
     if (!ensure()) return null;
     const el = find(selector);
     if (!el) return null;
-    const r0 = el.getBoundingClientRect();
-    if (r0.top < 0 || r0.bottom > innerHeight) {
-      el.scrollIntoView({ block: r0.height > innerHeight * 0.8 ? "start" : "center",
-        behavior: cfg.instant ? "auto" : "smooth" });
-      await settle();
+    const r0 = visibleRect(el);
+    if (!r0 || r0.width < Math.min(32, el.getBoundingClientRect().width)
+        || r0.height < Math.min(32, el.getBoundingClientRect().height)) {
+      el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      await frame();
     }
-    const r = el.getBoundingClientRect();
     const c = cursor(agent);
-    const tx = Math.max(4, Math.min(innerWidth - 40, r.left + Math.min(24, r.width / 2)));
-    const ty = Math.max(4, Math.min(innerHeight - 40, r.top + Math.min(16, r.height / 2)));
+    const r = visibleRect(el);
+    if (!r) { c.el.style.visibility = "hidden"; return null; }
+    const tx = r.left + Math.min(12, r.width / 2);
+    const ty = r.top + Math.min(8, r.height / 2);
     await glide(c, tx, ty);
     return el;
   }
@@ -179,28 +192,69 @@
   const px = v => parseFloat(v) || 0;
   const rectOf = el => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
 
-  function annotate(el, kind, build) {
+  function annotate(el, kind, build, fixed = false) {
     const node = document.createElement("div");
     node.dataset.kind = kind;
     layer.appendChild(node);
-    const a = { el, node, kind, build };
+    const rect = el.getBoundingClientRect();
+    const a = { el, node, kind, build, fixed, rect };
     annotations.push(a);
-    build(node, el.getBoundingClientRect());
+    build(node, rect);
     return a;
   }
 
   // A worker that reached its component stays on it: the page scrolls under the overlay (fixed layer), so
   // the cursor follows the element, and hides while the element is off screen (never parked at an edge).
+  function visibleRect(el) {
+    const r = el.getBoundingClientRect();
+    if(r.bottom<=0 || r.right<=0 || r.top>=innerHeight || r.left>=innerWidth || !r.width || !r.height)return null;
+    let left=Math.max(0,r.left),top=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
+    for(let p=el.parentElement || el.getRootNode().host;p;p=p.parentElement || p.getRootNode().host) {
+      const s=getComputedStyle(p),q=p.getBoundingClientRect();
+      if(/hidden|clip|scroll|auto/.test(s.overflowX)){left=Math.max(left,q.left);right=Math.min(right,q.right)}
+      if(/hidden|clip|scroll|auto/.test(s.overflowY)){top=Math.max(top,q.top);bottom=Math.min(bottom,q.bottom)}
+    }
+    return right>left && bottom>top ? {left,top,width:right-left,height:bottom-top} : null;
+  }
+
   function pinAt(c) {
     if (!c.pin || c.moving) return;
-    if (!c.pin.isConnected) { c.pin = null; return; }
-    const r = c.pin.getBoundingClientRect();
-    const off = r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth;
+    if (!c.pin.isConnected) { c.pin = null; c.el.style.visibility="hidden"; return; }
+    const r = visibleRect(c.pin);
+    const off = !r;
     c.el.style.visibility = off ? "hidden" : "";
     if (off) return;
-    c.x = r.left + Math.min(12, r.width / 2);
-    c.y = r.top + Math.min(8, r.height / 2);
+    c.x = r.left + Math.min(c.offset?.x || 12, r.width / 2);
+    c.y = r.top + Math.min(c.offset?.y || 8, r.height / 2);
     place(c);
+  }
+
+  function updateAnnotation(a, r) {
+    if (a.fixed) return;
+    if (r.width === a.rect.width && r.height === a.rect.height && a.kind !== "measure") {
+      a.node.style.transform = `translate(${r.left-a.rect.left}px,${r.top-a.rect.top}px)`;
+    } else {
+      a.node.style.transform = "";
+      a.node.replaceChildren(); a.build(a.node, r); a.rect = r;
+    }
+  }
+
+  // Only the live Motion Inspector needs a frame loop. Geometry workers are paused
+  // and follow scroll/resize events, so hundreds of parked workers cost no RAF polling.
+  let tracking = false;
+  function followMotion() {
+    if (tracking) return;
+    tracking = true;
+    const tick = () => {
+      const c = cursors.inspector;
+      if (handedOver || !host?.isConnected || !c?.pin) { tracking=false; return; }
+      if (!document.hidden) {
+        pinAt(c);
+        for (const a of annotations) if(a.el === c.pin && !a.fixed) updateAnnotation(a,a.el.getBoundingClientRect());
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
 
   function relayout() {
@@ -208,8 +262,7 @@
     annotations = annotations.filter(a => a.node.isConnected);
     for (const a of annotations) {
       if (!a.el.isConnected) { a.node.remove(); continue; }
-      a.node.replaceChildren();
-      a.build(a.node, a.el.getBoundingClientRect());
+      updateAnnotation(a, a.el.getBoundingClientRect());
     }
   }
   let pending = false;
@@ -286,6 +339,11 @@
 
     async moveTo(agent, selector) {
       const el = await reach(agent, selector);
+      if (el && agent === "inspector") {
+        const c=cursor(agent); c.pin=el; pinAt(c); followMotion();
+        api.clear("motion-target");
+        annotate(el,"motion-target",(node,r)=>node.appendChild(boxEl(r,AGENTS.inspector.color,"Motion target")));
+      }
       return el ? rectOf(el) : null;
     },
 
@@ -391,6 +449,18 @@
       return el ? rectOf(el) : null;
     },
 
+    async inspectWorkers(ids, selector) {
+      // Navigation is owned by the reader. Workers share one JS round trip and fly concurrently.
+      const el=find(selector); if(!el || !ensure())return false;
+      const r=visibleRect(el); if(!r)return false;
+      await Promise.all(ids.map(async (id,i)=>{
+        const c=cursor(id);c.offset={x:12+i*10,y:8+i*6};
+        await glide(c,r.left+Math.min(c.offset.x,r.width/2),r.top+Math.min(c.offset.y,r.height/2));
+        c.pin=el; pinAt(c);
+      }));
+      return true;
+    },
+
     /** Workers go to their components together, one viewport at a time; each marks its component with
      *  a box and a label (green-ish = matches the reference, red = still differs). */
     async crew(items) {
@@ -440,6 +510,25 @@
     pos(id) { const c = cursors[id]; return c ? { x: Math.round(c.x), y: Math.round(c.y), visible: c.el.style.visibility !== "hidden" } : null; },
 
     retire(id) { if (cursors[id]) { cursors[id].el.remove(); delete cursors[id]; delete AGENTS[id]; } return true; },
+
+    /** Master reference reader: measured facts remain visible beside the current component. */
+    inspectComponent(selector, item) {
+      if (!ensure()) return false;
+      const el = find(selector); if (!el) return false;
+      api.clear('inspection');
+      const b=item.box,s=item.style,v=item.media?.semantic;
+      annotate(el,'inspection',(node,r)=>node.appendChild(boxEl(r,AGENTS.master.color,`${item.kind} · ${item.name}`)));
+      annotate(el,'inspection',node=>{
+        const panel=document.createElement('div');panel.className='inspection';
+        panel.textContent=[`${item.section} / ${item.kind} · ${item.name}`,
+          `Vị trí trang: x ${b.x}, y ${b.y} CSS px`, `Kích thước: ${b.width} × ${b.height} CSS px`,
+          `Màu: ${s.color}`,`Nền: ${s.background}`,`Font: ${s.font_family}`,
+          `${s.font_size} / ${s.line_height} · weight ${s.font_weight}`,`Padding: ${s.padding}`,
+          ...(v?[`Hình: ${v.subject}`,`${v.status} · tin cậy ${v.confidence ?? 'chưa xác định'}`]:[])].join('\n');
+        node.appendChild(panel);
+      },true);
+      return true;
+    },
 
     /** B11: the 2.2x Master cursor and its HUD pill. */
     master(on = true) {

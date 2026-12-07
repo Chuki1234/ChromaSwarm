@@ -129,6 +129,8 @@ class CloneSource(BaseModel):
     source_snapshot: dict | None = None  # captured DOM/CSS/asset bundle metadata under artifacts/source
     viewport: list[int] | None = None  # the user's own browser view [w, h] the run is laid out at (frame.py)
     analysed: bool = False
+    inspection_checked: bool = False  # Master visits the reference, section by section, before motion/sketch
+    inspection: dict | None = None  # summary; full component facts/crops under artifacts/inspection
     title: str | None = None
     sections: list[dict] = Field(default_factory=list)  # planner.Section dumps, in the page's order
     pillars: dict[str, str] = Field(default_factory=dict)

@@ -139,3 +139,11 @@ existing B10/last-stage comparisons continue to work. Regenerating local derived
 change the saved graph checkpoint. Tests: `backend/tests/test_clone_sketch.py` (measuring, SVG,
 section dimensions, API) and `test_clone_sketch_e2e.py` (isolated transport, real Studio, keyboard,
 reload, 320/768/1024/1440px).
+
+## Master dò trang gốc
+
+Mode Clone có card kết quả `reference-inspection.tsx` sau lượt Master đọc URL ở B2. Card dùng shadcn Card,
+Button, Input, Label, NativeSelect: chọn section ở trên, danh sách component bên trái, số đo/crop/nhận diện
+ở bên phải; màn hình hẹp xếp dọc. Nút component có `aria-pressed`, label gắn control, vùng chi tiết thông
+báo thay đổi; có trạng thái tải, lỗi, thử lại, không khớp bộ lọc và ảnh lỗi. Các số đo theo CSS px; nhận diện
+vision/mức tin cậy hiển thị riêng với metadata. Xem `11_MASTER_REFERENCE_INSPECTION.md` về phạm vi.

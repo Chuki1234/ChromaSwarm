@@ -49,19 +49,30 @@ def judge(p, conformance: dict | None, final_sketch: dict | None = None) -> Verd
         Indicator(key="components", label="Nghiệm thu 1:1 từng component", value=compare.get("total")),
         Indicator(key="fidelity", label="Độ giống toàn trang (cùng bộ đọc)", value=p.clone_fidelity),
     ]
+    inspection = getattr(p.clone, "inspection", None) if p.clone else None
+    inspection_ok = inspection is None or inspection.get("status") == "complete"
+    if inspection is not None:
+        count = inspection.get("total", 0)
+        indicators.append(Indicator(key="inspection", label="Master đã chạm component trang gốc",
+                                    value=round(inspection.get("visited",0)/count*100,1) if count else 0,
+                                    detail=f"{inspection.get('visited',0)}/{count}"))
     worst = sorted([s for s in c["sections"] if s["total"]], key=lambda s: s["passed"] / s["total"])[:3]
-    if measured and p.qa_passed and c["passed"] == c["total"]:
+    if measured and p.qa_passed and inspection_ok and c["passed"] == c["total"]:
         status, title = "success", f"Clone thành công — khớp {c['passed']}/{c['total']} mục DESIGN.md của trang mẫu"
-    elif measured and p.qa_passed and c["pct"] >= 90:
+    elif measured and p.qa_passed and inspection_ok and c["pct"] >= 90:
         status, title = "close", f"Gần đạt — khớp {c['passed']}/{c['total']} mục ({c['pct']:g}%)"
     else:
         why = [] if p.qa_passed else ["Master QA chưa qua"]
+        if not inspection_ok:
+            why.append("Master chưa dò đủ component trang gốc")
         if not measured:
             why.append("chưa đối chiếu được với DESIGN.md")
         elif c["passed"] < c["total"]:
             why.append(f"khớp {c['passed']}/{c['total']} mục ({c['pct']:g}%)")
         status, title = "failed", "Chưa đạt — " + "; ".join(why)
     steps = []
+    if not inspection_ok:
+        steps.append("Chạy lại lượt Master dò trang gốc; xem component chưa chạm trong MASTER_INSPECTION.md.")
     if not p.qa_passed:
         steps.append("Sửa các lỗi Master QA còn lại (tương phản, vùng bấm…), rồi chạy lại B11.")
     for s in worst:

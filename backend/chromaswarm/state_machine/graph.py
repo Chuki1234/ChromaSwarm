@@ -123,6 +123,7 @@ class Deps(BaseModel):
     artifacts_root: Path = Path(__file__).resolve().parents[3] / "workspaces"
     scrape: Any = None  # async (url) -> StyleDNA; None disables URL scraping
     clone_reader: Any = None  # async (url, owned) -> CloneAnalysis; None = real Playwright reader
+    reference_inspector: Any = None  # async (url, boxes, out) -> Master's reference inventory; fake reader skips by default
     # async (url, boxes) -> MotionReport; None = real Playwright check, skipped when a fake reader is injected
     motion_check: Any = None
     sketch_check: Any = None  # async (url, boxes, components, out_dir) -> dict; None = real check with the real reader
@@ -391,6 +392,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     async def b2_clone(p: PipelineState) -> dict:
         """Read the reference page: structure, style and (owned) content; then, as a pass of its own,
         operate it with Playwright to find and time its effects."""
+        if p.clone and p.clone.analysed and not p.clone.inspection_checked:
+            return await b2_inspect(p)
         if p.clone and p.clone.analysed and not p.clone.motion_checked:
             return await b2_motion(p)
         if p.clone and p.clone.analysed and not p.clone.sketched:
@@ -421,6 +424,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             "content_width": a.content_width, "fonts": a.fonts, "lang": a.lang, "media_share": a.media_share,
             "boxes": a.boxes, "components": a.components,
             "style": a.dna.model_dump(mode="json") if a.dna else None, "backgrounds": a.backgrounds, "media": a.media})
+        inspect = deps.reference_inspector is not None or deps.clone_reader is None
+        p.clone.inspection_checked = not inspect
         if not p.clone.described:
             p.domain = guess_domain(a)  # sample copy and suggested pages follow the kind of site read
         pages, _ = agent.sitemap_for(p.domain)
@@ -433,8 +438,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             p.clone.motion_checked = False  # next pass: the effect check (b2_motion), then B3
         else:
             p.clone.motion_checked = True
-            analyse_top_down(p)
-            p.advance()
+            if not inspect:
+                analyse_top_down(p)
+                p.advance()
         names = ", ".join(sec.name for sec in a.sections)
         notice = f"Đã đọc {len(a.sections)} section từ trang mẫu: {names}. Giữ nội dung, hình ảnh, logo và tài nguyên của trang gốc."
         if a.source_snapshot:
@@ -450,7 +456,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             notice += f" Hiệu ứng đọc được và sẽ dựng lại: {effects}."
         if limits := clone_limits(a):
             notice += " Sẽ không giống trang mẫu ở: " + "; ".join(limits) + "."
-        if check:
+        if inspect:
+            notice += " Tiếp theo: Master QA dò từng component theo section, đo khung/màu/chữ và nhận diện hình."
+        if check and not inspect:
             notice += " Tiếp theo: kiểm tra hiệu ứng — Playwright cuộn và rê chuột trên trang mẫu."
             if check is inspect_motion and (hint := user_browser.hint(os.environ.get("CHROMASWARM_HEADED", "1") != "0")):
                 notice += " " + hint
@@ -458,6 +466,32 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 notice += f" Dựng và đo theo kích thước màn hình trình duyệt của bạn: {p.clone.viewport[0]}×{p.clone.viewport[1]}px."
         notice += size_note
         return {"pipeline": p, "notice": notice}
+
+    async def b2_inspect(p: PipelineState) -> dict:
+        from chromaswarm.qa.reference_inspector import inspect_reference, render
+        inspect = deps.reference_inspector or inspect_reference
+        out = deps.artifacts_root / p.session_id / "artifacts" / "inspection"
+        try:
+            report = await inspect(p.clone.url, p.clone.boxes, out)
+            # Full facts/crops are read on demand; checkpoints and chat history keep a compact summary.
+            p.clone.inspection = {k:v for k,v in report.items() if k != "sections"}
+            p.clone.inspection["sections"] = [{k:v for k,v in s.items() if k != "components"} for s in report["sections"]]
+            write_artifact(p, "MASTER_INSPECTION.md", render(report))
+            notice = f"Master đã dò {report['visited']}/{report['total']} component trong {len(report['sections'])} section."
+        except Exception as e:
+            log.exception("reference inspection failed")
+            p.clone.inspection = {"status":"error", "error":str(e)[:180], "total":0,"visited":0,"sections":[]}
+            notice = "Master chưa dò được trang gốc; lượt đọc chưa hoàn tất: " + str(e)[:100]
+        p.clone.inspection_checked = True
+        if p.clone.motion_checked:
+            if sketch_check():
+                p.clone.sketched = False
+            else:
+                analyse_top_down(p)
+                p.advance()
+        else:
+            notice += " Tiếp theo: kiểm tra hiệu ứng và trạng thái tương tác."
+        return {"pipeline":p, "notice":notice}
 
     async def b2_motion(p: PipelineState) -> dict:
         """B2 · effect check: does the reference move, where and how (timed), per section."""
@@ -615,6 +649,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     def write_brief(p: PipelineState) -> None:
         try:  # the build team's preparation sheet: concept, sections, spacing, pictures, controls, effects, clone or not
             p.clone.brief = build_brief(p.clone, p.domain.value if p.domain else "other")
+            if inventory := p.clone.inspection:
+                p.clone.brief += (f"\n## Master dò component trang gốc\nĐã chạm {inventory.get('visited',0)}/{inventory.get('total',0)} "
+                                  "component. Chi tiết số đo: MASTER_INSPECTION.md.\n")
+                for media in inventory.get("media",[]):
+                    v,b = media["semantic"],media["box"]
+                    p.clone.brief += (f"- {media['section']} · {media['id']}: {v['subject']} ({v['status']}, tin cậy {v.get('confidence')}); "
+                                      f"khung {b['width']}×{b['height']} tại ({b['x']}, {b['y']}) CSS px. "
+                                      + media["reconstruction"]["note"] + "\n")
             write_artifact(p, "CLONE_BRIEF.md", p.clone.brief)
         except Exception as e:
             log.warning("clone brief failed: %s", e)

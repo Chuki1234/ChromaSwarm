@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Globe } from "lucide-react";
 import { SketchCard, type SketchResult } from "@/components/sketch-card";
+import { ReferenceInspection, type InspectionSummary } from "@/components/reference-inspection";
 import { BuildPanel } from "@/components/build-panel";
 import { useAttachments } from "@/components/attachments";
 import { ChatComposer } from "@/components/chat-composer";
@@ -37,7 +38,7 @@ type Step = (typeof STEPS)[number];
 const CLONE_STEPS: Step[] = [
   { id: "B1", label: "Đọc URL & phân tích", phase: "Đọc trang mẫu" },
   { id: "B2", label: "Tách phần & kiểm tra hiệu ứng", phase: "Đọc trang mẫu",
-    subs: ["Tách các phần và component của trang", "Kiểm tra hiệu ứng: Playwright cuộn, rê chuột, đo thời gian"] },
+    subs: ["Master dò từng component theo section: khung, màu, chữ và hình", "Kiểm tra hiệu ứng: Playwright cuộn, rê chuột, đo thời gian"] },
   { id: "B3", label: "Phong cách từ trang mẫu", phase: "Đọc trang mẫu" },
   { id: "B4", label: "Font, ngôn ngữ & ảnh", phase: "Đọc trang mẫu" },
   { id: "B5", label: "Hệ màu, chữ & khoảng cách", phase: "Thiết kế" },
@@ -66,6 +67,7 @@ export type PipelineState = {
   clone: {
     url: string; owned: boolean; title: string | null; notes: string[];
     motion_report?: MotionReport | null;
+    inspection?: InspectionSummary | null;
     analysis?: string | null;
     brief?: string | null;
     spec?: CloneSpec | null;
@@ -157,6 +159,7 @@ type Item =
   | { kind: "assistant"; text: string; tone?: "error"; step?: string; live?: boolean; at?: number; sources?: Source[] }
   | { kind: "question"; sig: string; q: Question; note: string | null }
   | { kind: "motion"; report: MotionReport }
+  | { kind: "inspection"; report: InspectionSummary }
   | { kind: "analysis"; text: string }
   | { kind: "brief"; text: string }
   | { kind: "sketch"; stage: "read" | "built"; result: SketchResult }
@@ -230,6 +233,7 @@ export function PipelineConsole() {
   const lastSig = useRef("");
   const lastNote = useRef<string | null>(null);
   const motionShown = useRef(false); // the B2 effect-check report goes into the thread once
+  const inspectionShown = useRef(false);
   const threadRestored = useRef(false); // Clone: the saved conversation is loaded once per page load
   const analysisShown = useRef(false); // and the top-down analysis
   const briefShown = useRef(false); // and the build team's preparation sheet (CLONE_BRIEF.md)
@@ -270,6 +274,7 @@ export function PipelineConsole() {
             if (local.length) {
               setItems((it) => [...local, ...it]);
               motionShown.current = local.some((x) => x.kind === "motion");
+              inspectionShown.current = local.some((x) => x.kind === "inspection");
               analysisShown.current = local.some((x) => x.kind === "analysis");
               briefShown.current = local.some((x) => x.kind === "brief");
               sketchShown.current = { read: local.some((x) => x.kind === "sketch" && x.stage === "read"),
@@ -297,6 +302,11 @@ export function PipelineConsole() {
           lastNote.current = s.notice; // same question, new remark ("chưa hiểu rõ…", "đã ghi lại…")
           const live = s.running || !s.question;
           setItems((it) => [...it, { kind: "assistant", text: s.notice!, step: s.state.step, live, at: Date.now() }]);
+        }
+        const inventory = s.state?.clone?.inspection;
+        if (inventory && !inspectionShown.current) {
+          inspectionShown.current = true;
+          setItems(it => [...it, { kind: "inspection", report: inventory }]);
         }
         const mr = s.state?.clone?.motion_report;
         if (mr && !motionShown.current) {
@@ -626,6 +636,8 @@ export function PipelineConsole() {
                     <Assistant key={i}><PageLink text={it.text} url={it.url} /></Assistant>
                   ) : it.kind === "sketch" ? (
                     <Assistant key={i}><SketchCard stage={it.stage} result={it.result} session={snap?.state.session_id ?? ""} /></Assistant>
+                  ) : it.kind === "inspection" ? (
+                    <Assistant key={i}><ReferenceInspection summary={it.report} session={snap?.state.session_id ?? ""} /></Assistant>
                   ) : it.kind === "brief" ? (
                     <Assistant key={i}>
                       <details className="rounded-xl border border-line p-4" data-swarm-section="clone-brief">

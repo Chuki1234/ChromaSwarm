@@ -41,6 +41,8 @@ from chromaswarm import frame
 from chromaswarm.clone import motion
 from chromaswarm.playwright_engine import user_browser as tabs
 from chromaswarm.playwright_engine.swarm import Agent, SwarmOverlay
+from chromaswarm.playwright_engine.inspection_navigation import REVEAL, VISIBLE_RECT
+from chromaswarm.qa.reference_inspector import CONTEXT_HOOK
 
 EFFECT_LABEL = {
     "scroll-reveal": "Hiện dần khi cuộn", "stagger-cards": "Hiện lần lượt từng thẻ", "parallax": "Parallax",
@@ -82,6 +84,8 @@ class Model3D(BaseModel):
     fixed: bool = False  # position: fixed on the reference (stays put while the page scrolls)
     decorative: bool = False  # aria-hidden on the reference
     observed: bool = True  # motion / pointer measured (the first canvases only; the rest are framed, not watched)
+    selector: str = ""
+    rendering: str = "unknown"  # actual context type, not a visual guess that WebGL must be 3D
 
 
 class MotionReport(BaseModel):
@@ -98,6 +102,7 @@ class MotionReport(BaseModel):
     params: dict[str, dict[str, dict]] = {}  # section id -> effect id -> measured parameters
     intro: list[dict] = []  # animations played once right after load (box, keyframes from/to, duration, easing)
     loops: list[dict] = []  # endless decorative animations that are not marquees (float, pulse, orbit…)
+    targets: list[dict] = []  # stable element selectors, section and actual inspection outcome
 
 
 def _med(values: list[float], default: float = 0) -> float:
@@ -247,20 +252,28 @@ CANVAS_JS = r"""() => {
   const words = [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, p, a, button, li, span")]
     .filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()))
     .map(e => e.getBoundingClientRect()).filter(q => q.width > 0 && q.height > 0);
-  return [...document.querySelectorAll("canvas")].map(c => {
+  const canvases=[];
+  const scan=root=>{for(const e of root.querySelectorAll('*')){
+    if(e.localName==='chromaswarm-overlay')continue;
+    if(e.localName==='canvas')canvases.push(e);
+    if(e.shadowRoot)scan(e.shadowRoot);
+  }};
+  scan(document);
+  return canvases.map(c => {
     const r = c.getBoundingClientRect();
-    let webgl = false;
-    // A canvas that already holds a 2D context answers null here: only a WebGL one is WebGL.
-    try { webgl = !!(c.getContext("webgl2") || c.getContext("webgl")); } catch (e) {}
+    // Never acquire a context just to identify it: that would change an uninitialised canvas.
+    const rendering=window.__csCanvasContexts?.get(c) || 'unknown';
+    const webgl=/webgl/.test(rendering);
     let fixed = false;
     for (let e = c; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).position === "fixed") { fixed = true; break; }
     // Words drawn over it: the canvas is the background of what is written there.
     const under = words.some(q => { const cx = q.left + q.width / 2, cy = q.top + q.height / 2;
       return cx > r.left && cx < r.right && cy > r.top && cy < r.bottom; });
-    return { top: Math.round(r.top + scrollY), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height), webgl,
+    return { ...target(c), rendering, top: Math.round(r.top + scrollY), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height), webgl,
              fixed, under, decorative: !!c.closest("[aria-hidden=true]") };
   }).filter(c => c.w >= 150 && c.h >= 150);
 }"""
+CANVAS_JS = CANVAS_JS.replace("=> {", "=> { const target=" + motion.TARGET + ";", 1)
 WATCHED = 6  # canvases watched for motion / pointer (each takes ~2s); every canvas is framed
 FRAMED = 24
 
@@ -293,39 +306,46 @@ async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model
         k = per_section[sid] = per_section.get(sid, 0) + 1
         covers = c["w"] * c["h"] >= 0.8 * float(box.get("width") or frame.width()) * float(box.get("height") or 1)
         place = {"id": f"{sid}-3d-{k}", "x": round(c["left"] - float(box.get("left") or 0)), "y": round(c["top"] - float(box.get("top") or 0)),
-                 "behind": bool(c.get("under") or covers), "fixed": bool(c.get("fixed")), "decorative": bool(c.get("decorative"))}
+                 "behind": bool(c.get("under") or covers), "fixed": bool(c.get("fixed")), "decorative": bool(c.get("decorative")),
+                 "selector":c["selector"], "rendering":c["rendering"]}
         if n >= WATCHED:
-            kind = "mô hình 3D (WebGL)" if c["webgl"] else "hình vẽ canvas"
+            kind = "canvas WebGL (chưa xác minh 3D)" if c["webgl"] else "hình vẽ canvas"
             out.append(Model3D(section=sid, top=c["top"], left=c["left"], w=c["w"], h=c["h"], webgl=c["webgl"],
                                animating=False, motion=0.0, pointer=False, colour="#808080", dark=False, observed=False,
                                how=f"{kind.capitalize()} {c['w']}×{c['h']}px (chưa quan sát chuyển động).", **place))
             continue
-        await page.evaluate("(y) => scrollTo(0, y)", max(0, c["top"] - 120))
+        locator = page.locator(c["selector"])
+        await locator.evaluate(REVEAL)
         await asyncio.sleep(0.5)
-        top = await page.evaluate("(y) => y - scrollY", c["top"])
-        clip = {"x": max(0, c["left"]), "y": max(0, top), "width": min(c["w"], frame.width() - max(0, c["left"])), "height": min(c["h"], frame.height() - 20)}
+        visible = await locator.evaluate(VISIBLE_RECT)
+        # page.screenshot's clip is relative to the current viewport, unlike document geometry.
+        clip = visible
         if clip["width"] < 20 or clip["height"] < 20:
             continue
         if overlay:
             with contextlib.suppress(Exception):
+                await overlay.move(Agent.INSPECTOR, c["selector"])
                 await overlay.note(Agent.INSPECTOR, f"Quan sát canvas {c['w']}×{c['h']}px: chuyển động, phản ứng chuột")
+        async def shot():
+            return await page.screenshot(clip=clip, scale="css",
+                                        style="chromaswarm-overlay{visibility:hidden!important}")
         shots = []
         for _ in range(3):
-            shots.append("data:image/png;base64," + base64.b64encode(await page.screenshot(clip=clip, scale="css")).decode())
+            shots.append("data:image/png;base64," + base64.b64encode(await shot()).decode())
             await asyncio.sleep(0.4)
-        await page.mouse.move(clip["x"] + clip["width"] * 0.2, clip["y"] + clip["height"] * 0.5)
+        await page.mouse.move(visible["x"] + visible["width"] * 0.2, visible["y"] + visible["height"] * 0.5)
         await asyncio.sleep(0.2)
-        a = await page.screenshot(clip=clip, scale="css")
-        await page.mouse.move(clip["x"] + clip["width"] * 0.8, clip["y"] + clip["height"] * 0.3, steps=8)
+        a = await shot()
+        await page.mouse.move(visible["x"] + visible["width"] * 0.8, visible["y"] + visible["height"] * 0.3, steps=8)
         await asyncio.sleep(0.4)
-        b = await page.screenshot(clip=clip, scale="css")
+        b = await shot()
         await page.mouse.move(2, 2)
         idle = await page.evaluate(DIFF_JS, shots)
         moved = await page.evaluate(DIFF_JS, ["data:image/png;base64," + base64.b64encode(x).decode() for x in (a, b)])
         motion = max(idle["diffs"] or [0])
         animating = motion > 0.01
         pointer = moved["diffs"][0] > max(0.02, motion * 2.5)
-        kind = "mô hình 3D (WebGL)" if c["webgl"] else "hình vẽ canvas"
+        kind = "canvas WebGL (chưa xác minh 3D)" if c["webgl"] else "hình vẽ canvas"
         how = (f"{kind.capitalize()} {c['w']}×{c['h']}px, "
                + (f"tự chuyển động liên tục (~{round(motion * 100)}% điểm ảnh đổi mỗi 0,4s)" if animating else "đứng yên khi không tương tác")
                + (", phản ứng khi rê chuột" if pointer else ", không phản ứng khi rê chuột")
@@ -335,6 +355,43 @@ async def probe_models(page, boxes: dict[str, dict], overlay=None) -> list[Model
                            animating=animating, motion=round(motion, 3), pointer=pointer, colour=idle["colour"],
                            dark=idle["lum"] < 0.35, how=how, **place))
     return out
+
+
+async def visit_motion_targets(page, rows: list[tuple[str, dict]], boxes: dict, overlay=None) -> list[dict]:
+    """Point at effect owners, not a section's approximate cached coordinates.
+
+    Visit in page order and keep multiple detected effects on the same target together.
+    Detached/occluded targets remain explicit failures rather than an arrow at a viewport edge.
+    """
+    targets = {}
+    for kind, row in rows:
+        if not (selector := row.get("selector")):
+            continue
+        item = targets.setdefault(selector, {**row, "effects": [], "status": "pending"})
+        if kind not in item["effects"]:
+            item["effects"].append(kind)
+    ordered = sorted(targets.values(), key=lambda item: item.get("top", 0))
+    for item in ordered:
+        mid = item.get("top", 0)+item.get("h", 0)/2
+        item["section"] = next((k for k,b in boxes.items() if b["top"]<=mid<=b["top"]+b["height"]), "page")
+        try:
+            locator = page.locator(item["selector"])
+            await locator.evaluate(REVEAL)
+            visible = await locator.evaluate(VISIBLE_RECT)
+            if not visible["width"] or not visible["height"]:
+                item["status"] = "occluded"
+                continue
+            if overlay:
+                reached = await overlay.move(Agent.INSPECTOR, item["selector"])
+                if not reached:
+                    item["status"] = "occluded"
+                    continue
+                await overlay.note(Agent.INSPECTOR, f"{item['section']} · {item.get('name', '')} · {', '.join(item['effects'])}")
+                await page.wait_for_timeout(160)
+            item["status"] = "observed"
+        except Exception as e:
+            item["status"], item["error"] = "unavailable", str(e)[:160]
+    return ordered
 
 
 def _headed() -> bool:
@@ -357,6 +414,7 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
                 browser = await pw.chromium.launch(headless=not headed,
                                                    args=[f"--window-size={width},{height + 100}", "--window-position=0,0"] if headed else [])
                 page = await browser.new_page(viewport={"width": width, "height": height})
+            await page.add_init_script(CONTEXT_HOOK)
             await goto_ready(page, url)
             loaded: dict = {}
             with contextlib.suppress(Exception):  # right away: an intro plays in the first second
@@ -395,13 +453,21 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
 
             async def on_hover(sel: str, i: int, n: int, kind: str) -> None:
                 if overlay:
-                    await page.evaluate(f"document.querySelector('{sel}')?.scrollIntoView({{block: 'center'}})")
                     await overlay.move(Agent.INSPECTOR, sel)
                     await say(f"Rê chuột thử {i + 1}/{n} · {kind}")
 
+            targets = []
+            async def on_effect(post):
+                scenes = await page.evaluate(motion.SCENES_JS)
+                rows = [(kind, row) for kind, group in (
+                    ("intro", loaded.get("intro", [])), ("loop", loaded.get("loops", [])),
+                    ("parallax", parallax), ("scroll-reveal", post.get("revealed", [])),
+                    ("marquee", post.get("marquee", [])), ("scene",scenes)) for row in group]
+                targets.extend(await visit_motion_targets(page, rows, boxes, overlay))
+
             post: dict = {}
             with contextlib.suppress(Exception):
-                post = await motion.probe(page, on_hover=on_hover if overlay else None)
+                post = await motion.probe(page, on_hover=on_hover if overlay else None, on_effect=on_effect)
             models: list[Model3D] = []
             with contextlib.suppress(Exception):
                 models = await probe_models(page, boxes, overlay)
@@ -429,6 +495,9 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
         report.items.append(MotionItem(effect="canvas-3d", section=m.section, label="Mô hình 3D / canvas", how=m.how,
                                        params={"w": m.w, "h": m.h}))
     report.models = models
+    report.targets = targets + [{"selector":m.selector, "section":m.section, "effects":["canvas"],
+                                "rendering":m.rendering, "status":"observed" if m.observed else "not_observed"}
+                               for m in models]
     for ctl in controls:
         ctl["section"] = next((k for k, b in boxes.items() if b["top"] <= ctl["top"] + ctl["h"] / 2 <= b["top"] + max(b["height"], 1)), "page")
     report.controls = controls
