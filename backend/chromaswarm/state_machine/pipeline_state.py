@@ -157,6 +157,7 @@ class CloneSource(BaseModel):
     # B2 effect check (clone/motion_check.py): the page operated with Playwright, effects timed.
     motion_checked: bool = False
     motion_report: dict | None = None
+    visual_motion: dict | None = None  # B11: foreground geometry + synchronized frames, not inferred from DOM boxes
     # The user's own page only (clone/scene3d.py): canvases captured at B2 to be rebuilt as they are —
     # {"id": "<section>-3d-<n>", "kind": "three" | "spline" | "video", "files": [...], ...}. Dropped when the
     # ownership is declined at B3, like `content`.

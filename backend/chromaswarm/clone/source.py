@@ -14,6 +14,7 @@ the saved page, puts them back.
 from __future__ import annotations
 
 import contextlib
+import asyncio
 import hashlib
 import json
 import mimetypes
@@ -38,6 +39,53 @@ MAX_TOTAL = 250 * 1024 * 1024
 MAX_FILES = 1000
 MAX_LINKED = 8  # pages the cloned page leads to, opened only to save the files they ask for
 LINKED_TYPES = {'script', 'stylesheet', 'image', 'font', 'media'}  # files, never the data an API answers
+FETCH_ASSET = re.compile(r'\.(splinecode|glb|gltf|bin|ktx2?|basis|hdr|exr|wasm|lottie|svg|png|jpe?g|webp|avif|gif|woff2?|ttf|glsl|vert|frag|wgsl)$', re.I)
+
+
+def record_source_responses(page) -> None:
+    """Attach before navigation: retain the actual frontend bytes negotiated by the browser.
+
+    Re-fetching an optimized image with APIRequestContext's Accept:*/* can return JPEG while the browser
+    got AVIF at that same URL. That changes rendered pixels, alpha matting and measured silhouettes.
+    Never retain API payloads, cookies or authorization headers. Partial video responses are re-fetched.
+    """
+    cache = {'bodies': {}, 'bytes': 0, 'pending': set(), 'image_accept': None}
+    page._cs_source_capture = cache
+
+    async def save(response):
+        request = response.request
+        path = urlsplit(response.url).path
+        mime = response.headers.get('content-type', '').split(';')[0]
+        asset_json = request.resource_type in ('fetch','xhr') and path.endswith('.json') and '/api/' not in path
+        if response.status != 200 or not (request.resource_type in LINKED_TYPES or FETCH_ASSET.search(path)
+                                           or mime.startswith(('image/','font/')) or asset_json):
+            return
+        if request.resource_type == 'image':
+            cache['image_accept'] = request.headers.get('accept') or cache['image_accept']
+        try:
+            if int(response.headers.get('content-length') or 0) > MAX_FILE or cache['bytes'] >= MAX_TOTAL:
+                return
+            data = await response.body()
+            if len(data) > MAX_FILE or cache['bytes'] + len(data) > MAX_TOTAL:
+                return
+            if asset_json:
+                doc = json.loads(data)
+                if not isinstance(doc, dict) or not (all(k in doc for k in ('layers','fr','w','h'))
+                     or isinstance(doc.get('asset'),dict) and doc['asset'].get('version')
+                     or isinstance(doc.get('metadata'),dict) and doc['metadata'].get('type') in ('Object','Geometry')):
+                    return  # Lottie/glTF/Three assets only, not arbitrary JSON API data
+            key = response.url.split('#')[0]
+            previous = cache['bodies'].get(key)
+            cache['bytes'] += len(data) - (len(previous[0]) if previous else 0)
+            cache['bodies'][key] = (data, mime)
+        except Exception:
+            pass  # unloaded/streaming responses remain explicit fetches in capture_source
+
+    def queue(response):
+        task = asyncio.create_task(save(response))
+        cache['pending'].add(task)
+        task.add_done_callback(cache['pending'].discard)
+    page.on('response', queue)
 
 
 def saved_segment(part: str) -> str:
@@ -80,6 +128,27 @@ def local_url(name: str) -> str:
     return '/' + name[len(ROOT_DIR) + 1:] if name.startswith(ROOT_DIR + '/') else PREFIX + name
 
 
+def script_prefixes(mapping: dict[str, str]) -> dict[tuple[str, str], str]:
+    """Relocate bundle folders, never a public folder with files kept at their original addresses.
+
+    A query-bearing /static/file is saved under assets/, but that does not mean /static/cube.splinecode
+    moved too. Rewriting that whole folder breaks scene loads and URLs assembled by the source runtime.
+    """
+    kept = set()
+    prefixes = {}
+    for url, name in mapping.items():
+        u = urlsplit(url)
+        first = u.path.strip('/').split('/')[0]
+        if '/' not in u.path.strip('/') or not first:
+            continue
+        key = (f'{u.scheme}://{u.netloc}', '/' + first + '/')
+        if name.startswith(ROOT_DIR + '/'):
+            kept.add(key)
+        else:
+            prefixes[key] = PREFIX + '/'.join(name.split('/')[:3]) + '/'
+    return {k: v for k, v in prefixes.items() if k not in kept}
+
+
 def rewrite_imports(text: str, url: str, mapping: dict[str, str]) -> str:
     """Point a script's imports at the saved files; an import that already resolves there is left as written."""
     def sub(m):
@@ -103,6 +172,28 @@ def rewrite_css(text: str, base: str, mapping: dict[str, str]) -> str:
         target = local_url(mapping[absolute]) if absolute in mapping else absolute
         return f'url("{target}")' if m.group(1) else f'@import "{target}"'
     return URLS.sub(sub, text)
+
+
+def rewrite_scene_asset(data: bytes, url: str, mapping: dict[str, str]) -> bytes:
+    """glTF/Lottie/Three JSON can name buffers and textures by absolute or relative URL."""
+    try:
+        doc = json.loads(data)
+    except (ValueError, UnicodeError):
+        return data
+    if not isinstance(doc, dict) or not (all(k in doc for k in ('layers','fr','w','h'))
+        or isinstance(doc.get('asset'),dict) and doc['asset'].get('version')
+        or isinstance(doc.get('metadata'),dict) and doc['metadata'].get('type') in ('Object','Geometry')):
+        return data
+    def walk(value):
+        if isinstance(value, str):
+            resolved = urljoin(url, value)
+            return local_url(mapping[resolved]) if resolved in mapping else value
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        if isinstance(value, dict):
+            return {k: walk(v) for k, v in value.items()}
+        return value
+    return json.dumps(walk(doc), ensure_ascii=False).encode()
 
 
 # Added to the saved page. A mark goes back on the element at its recorded place (checked by tag, and by height
@@ -152,20 +243,31 @@ def manifest_files(data: bytes, url: str) -> list[str]:
 async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     base = page.url
+    cache = getattr(page, '_cs_source_capture', {})
+    if cache.get('pending'):
+        await asyncio.wait(list(cache['pending']), timeout=5)
     resources = await page.evaluate(r'''() => {
-      const urls=new Set(performance.getEntriesByType('resource').filter(r=>['link','script','img','css','video','audio','other'].includes(r.initiatorType)).map(r=>r.name));
-      for(const e of document.querySelectorAll('[src],[srcset],link[href],video[poster]')){
+      const urls=new Set(performance.getEntriesByType('resource').filter(r=>['link','script','img','css','video','audio','other'].includes(r.initiatorType)
+        || /\.(splinecode|glb|gltf|bin|ktx2?|hdr|exr)(\?|$)/i.test(new URL(r.name,location.href).pathname)).map(r=>r.name));
+      for(const e of document.querySelectorAll('[src],[srcset],[imagesrcset],link[href],video[poster]')){
         if(e.src)urls.add(e.src); if(e.currentSrc)urls.add(e.currentSrc); if(e.poster)urls.add(e.poster);
         if(e.tagName==='LINK' && /stylesheet|icon|preload|modulepreload|manifest/.test(e.rel))urls.add(e.href);
-        if(e.srcset && !e.srcset.startsWith('data:'))for(const v of e.srcset.split(','))urls.add(new URL(v.trim().split(/\s+/)[0],document.baseURI).href);
+        const srcset=e.srcset || e.getAttribute('imagesrcset');
+        if(srcset && !srcset.startsWith('data:'))for(const v of srcset.split(','))urls.add(new URL(v.trim().split(/\s+/)[0],document.baseURI).href);
       }
       const sheets=[...document.styleSheets,...document.adoptedStyleSheets];
       const inline=sheets.filter(s=>!s.href && (!s.ownerNode || s.ownerNode.tagName!=='STYLE')).map(s=>{try{return [...s.cssRules].map(r=>r.cssText).join('\n');}catch{return '';}});
       const css=[...document.querySelectorAll('style')].map(s=>s.textContent).join('\n');
       const manifests=[...document.querySelectorAll('link[rel="manifest"]')].map(e=>e.href);
-      return {manifests,urls:[...urls],inline,css,shadow:!![...document.querySelectorAll('*')].find(e=>e.shadowRoot),frames:document.querySelectorAll('iframe').length};
+      const images=new Set();for(const e of document.querySelectorAll('img,link[as="image"]')){
+        for(const v of [e.src,e.currentSrc,e.href])if(v)images.add(new URL(v,document.baseURI).href);
+        const srcset=e.srcset || e.getAttribute('imagesrcset') || '';
+        if(!srcset.startsWith('data:'))for(const v of srcset.split(','))if(v.trim())images.add(new URL(v.trim().split(/\s+/)[0],document.baseURI).href);
+      }
+      return {manifests,urls:[...urls],images:[...images],inline,css,shadow:!![...document.querySelectorAll('*')].find(e=>e.shadowRoot),frames:document.querySelectorAll('iframe').length};
     }''')
     pending = list(resources['urls'])
+    pending.extend(cache.get('bodies', {}))  # textures/shaders/Lottie/glTF fetched outside DOM/CSS URLs
     pending += [urljoin(base, m.group(1) or m.group(2)) for m in URLS.finditer(resources['css'] + '\n' + '\n'.join(resources['inline']))]
     mapping, bodies, failures, seen = {}, {}, [], set()
     total = 0
@@ -175,16 +277,21 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
             continue
         seen.add(url)
         try:
-            response = await page.context.request.get(url, timeout=20000)
-            if not response.ok:
-                raise ValueError(f'HTTP {response.status}')
-            size = int(response.headers.get('content-length') or 0)
-            if size > MAX_FILE or total + size > MAX_TOTAL:
-                raise ValueError('resource byte budget exceeded')
-            data = await response.body()
+            captured = cache.get('bodies', {}).get(url)
+            if captured:
+                data, mime = captured
+            else:
+                headers = {'Accept': cache.get('image_accept') or 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'} if url in resources['images'] else {}
+                response = await page.context.request.get(url, timeout=20000, headers=headers)
+                if not response.ok:
+                    raise ValueError(f'HTTP {response.status}')
+                size = int(response.headers.get('content-length') or 0)
+                if size > MAX_FILE or total + size > MAX_TOTAL:
+                    raise ValueError('resource byte budget exceeded')
+                data = await response.body()
+                mime = response.headers.get('content-type', '').split(';')[0]
             if len(data) > MAX_FILE or total + len(data) > MAX_TOTAL:
                 raise ValueError('resource byte budget exceeded')
-            mime = response.headers.get('content-type', '').split(';')[0]
             kept = root_path(url, base)
             name = f'{ROOT_DIR}/{kept}' if kept else asset_name(url)
             # A URL without an extension (font/style APIs, optimized images) still needs its correct MIME on disk.
@@ -205,16 +312,11 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
         if url not in seen and urlsplit(url).scheme in ('http', 'https'):
             failures.append({'url': url, 'reason': 'resource count budget exceeded'})
     # Bundles with root-relative public paths (e.g. Webpack/Next chunks) retain their folder structure locally.
-    root_prefixes = {}
-    for url, name in mapping.items():
-        if name.startswith(ROOT_DIR + '/'):
-            continue  # served where the original scripts look for it
-        u = urlsplit(url)
-        first = u.path.strip('/').split('/')[0]
-        if '/' in u.path.strip('/') and first:
-            root_prefixes[(f'{u.scheme}://{u.netloc}', '/' + first + '/')] = PREFIX + '/'.join(name.split('/')[:3]) + '/'
+    root_prefixes = script_prefixes(mapping)
     for url, (data, mime) in bodies.items():
-        if 'css' in mime or urlsplit(url).path.endswith('.css'):
+        if urlsplit(url).path.endswith(('.gltf','.json')):
+            data = rewrite_scene_asset(data, url, mapping)
+        elif 'css' in mime or urlsplit(url).path.endswith('.css'):
             data = rewrite_css(data.decode('utf-8', errors='replace'), url, mapping).encode()
         elif 'javascript' in mime or urlsplit(url).path.endswith(('.js', '.mjs')):
             text = rewrite_imports(data.decode('utf-8', errors='replace'), url, mapping)
@@ -242,8 +344,27 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
             canvases.append({'index': i, 'src': PREFIX + name})
         except Exception as exc:
             failures.append({'url': f'canvas:{i}', 'reason': str(exc)[:180]})
-    document = await page.evaluate(r'''({mapping,boxes,inline,canvases,scriptPrefixes,sections,dead}) => {
-      const root=document.documentElement.cloneNode(true), src=[...document.querySelectorAll('*')], dst=[root,...root.querySelectorAll('*')];
+    # A hydrated canvas is not server HTML. Bootstrapping it again can play the entrance twice and
+    # restart the scene at a different scale/phase. Prefer the original SSR bootstrap only when it
+    # contains the same headline and all of its entry scripts were captured. Empty client-only shells
+    # retain the rendered snapshot (their content may otherwise depend on an unavailable API).
+    bootstrap = None
+    with contextlib.suppress(Exception):
+        response = await page.context.request.get(base, timeout=15000)
+        if response.ok and 'text/html' in response.headers.get('content-type', ''):
+            candidate = await response.text()
+            if len(candidate.encode()) <= MAX_FILE:
+                bootstrap = await page.evaluate(r'''({html,urls}) => {
+                  const raw=new DOMParser().parseFromString(html,'text/html');
+                  const headline=document.querySelector('h1')?.textContent?.trim();
+                  const scripts=[...raw.querySelectorAll('script[src]')];
+                  return document.querySelector('canvas') && !raw.querySelector('canvas') && headline
+                    && raw.querySelector('h1')?.textContent?.trim()===headline && scripts.length
+                    && scripts.every(s=>urls.includes(new URL(s.getAttribute('src'),document.baseURI).href)) ? html : null;
+                }''', {'html': candidate, 'urls': list(mapping)})
+    document = await page.evaluate(r'''({mapping,boxes,inline,canvases,scriptPrefixes,sections,dead,bootstrap}) => {
+      const root=bootstrap ? new DOMParser().parseFromString(bootstrap,'text/html').documentElement : document.documentElement.cloneNode(true);
+      const live=[...document.querySelectorAll('*')], src=bootstrap ? [root,...root.querySelectorAll('*')] : live, dst=[root,...root.querySelectorAll('*')];
       const asset=(v)=>{try{const u=new URL(v,document.baseURI);return mapping[u.href] ? mapping[u.href]+u.hash : u.href;}catch{return v;}};
       const css=v=>v.replace(/url\(\s*(['"]?)([^'"\)]+)\1\s*\)/g,(_,q,u)=>`url("${u.startsWith('data:')||u.startsWith('#')?u:asset(u)}")`);
       for(let i=0;i<src.length;i++){
@@ -254,7 +375,8 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
         if(a.hasAttribute('style'))b.setAttribute('style',css(a.getAttribute('style')));
         if(a.tagName==='STYLE')b.textContent=css(a.textContent);
         if(a.tagName==='SCRIPT' && !a.src){let text=a.textContent;for(const [from,to] of Object.entries(scriptPrefixes))text=text.replaceAll('"'+from,'"'+to).replaceAll("'"+from,"'"+to);b.textContent=text;}
-        if(a.srcset && !a.srcset.startsWith('data:'))b.setAttribute('srcset',a.srcset.split(',').map(v=>{const [u,...d]=v.trim().split(/\s+/);return [asset(u),...d].join(' ');}).join(', '));
+        for(const attr of ['srcset','imagesrcset']){const value=a.getAttribute(attr);
+          if(value && !value.startsWith('data:'))b.setAttribute(attr,value.split(',').map(v=>{const [u,...d]=v.trim().split(/\s+/);return [asset(u),...d].join(' ');}).join(', '));}
         b.removeAttribute('integrity');b.removeAttribute('nonce');
         if(a.tagName==='META' && /content-security-policy/i.test(a.httpEquiv))b.remove();
         if(a.tagName==='BASE')b.remove();
@@ -265,14 +387,14 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
       const marks=[];
       for(const [id,box] of Object.entries(boxes)){
         let best=null,score=Infinity,from=null;
-        for(let i=0;i<src.length;i++){
-          const el=src[i];if(!/^(SECTION|HEADER|FOOTER|MAIN|DIV|NAV|ARTICLE)$/.test(el.tagName))continue;
+        for(let i=0;i<live.length;i++){
+          const el=live[i];if(!/^(SECTION|HEADER|FOOTER|MAIN|DIV|NAV|ARTICLE)$/.test(el.tagName))continue;
           const r=el.getBoundingClientRect();if(!r.width||!r.height)continue;
           const cost=Math.abs(r.top+scrollY-box.top)+Math.abs(r.height-box.height)+Math.abs(r.width-box.width)+Math.abs(r.left-box.left);
-          if(cost<score){score=cost;best=dst[i];from=el;}
+          if(cost<score){score=cost;best=bootstrap ? el : dst[i];from=el;}
         }
         if(best && !best.hasAttribute('data-swarm-section')){
-          best.setAttribute('data-swarm-section',id);
+          if(!bootstrap)best.setAttribute('data-swarm-section',id);
           const path=[];let e=from;
           while(e && e!==document.body && e.parentElement){path.unshift([...e.parentElement.children].indexOf(e));e=e.parentElement;}
           if(e===document.body)marks.push({id,path,tag:from.tagName,box:{top:box.top,left:box.left,width:box.width,height:box.height}});
@@ -287,14 +409,14 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
       marker.textContent=`(${sections})(${JSON.stringify(marks).replace(/</g,'\\u003c')},${innerWidth})`;
       root.querySelector('body')?.appendChild(marker);
       return '<!DOCTYPE html>\n'+root.outerHTML;
-    }''', {'mapping': {url: local_url(name) for url, name in mapping.items()}, 'boxes': boxes, 'inline': resources['inline'], 'canvases': canvases, 'sections': SECTIONS_JS, 'dead': [f['url'] for f in failures], 'scriptPrefixes': {prefix: local for (host, prefix), local in root_prefixes.items() if host == f'{urlsplit(base).scheme}://{urlsplit(base).netloc}'}})
+    }''', {'mapping': {url: local_url(name) for url, name in mapping.items()}, 'boxes': boxes, 'inline': resources['inline'], 'canvases': canvases, 'sections': SECTIONS_JS, 'bootstrap': bootstrap, 'dead': [f['url'] for f in failures], 'scriptPrefixes': {prefix: local for (host, prefix), local in root_prefixes.items() if host == f'{urlsplit(base).scheme}://{urlsplit(base).netloc}'}})
     (out / 'index.html').write_text(document, encoding='utf-8')
     limitations = ['Server source, authentication and APIs are not contained in browser DOM/assets.']
     if resources['shadow']:
         limitations.append('Shadow DOM may need its component runtime to initialize.')
     if resources['frames']:
         limitations.append('Embedded cross-origin iframe documents still load from their original URLs.')
-    manifest = {'url': base, 'entry': 'index.html', 'assets': len(mapping), 'bytes': total,
+    manifest = {'url': base, 'entry': 'index.html', 'entry_mode': 'ssr-bootstrap' if bootstrap else 'rendered-snapshot', 'assets': len(mapping), 'bytes': total,
                 'resources': [{'url': url, 'file': name, 'mime': bodies[url][1]} for url, name in mapping.items()],
                 'failures': failures, 'limitations': limitations, 'sections': list(boxes)}
     (out / 'SOURCE_MANIFEST.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2))

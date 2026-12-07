@@ -13,6 +13,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
+import hashlib
+import json
+import subprocess
 
 from playwright.async_api import async_playwright
 
@@ -20,17 +23,21 @@ from chromaswarm.build import runtime as runtime_module
 from chromaswarm.build.runtime import LocalBuildRuntime
 from chromaswarm.clone import components as cmp
 from chromaswarm.qa.master import QaFailure, QaReport, QaTest
-from chromaswarm.clone.source import asset_name, capture_linked, capture_source, linked_targets, local_url, root_path
+from chromaswarm.clone.source import asset_name, capture_linked, capture_source, linked_targets, local_url, root_path, script_prefixes, record_source_responses, rewrite_scene_asset
+from chromaswarm.developer.source_assets import ASSET_ROUTE
 
 SITE = {
     "index.html": """<!doctype html><html><head><meta charset=utf-8><title>App</title>
 <script type="module" crossorigin src="/assets/index.js"></script>
-<link rel="manifest" href="/manifest.json"><link rel="icon" href="/assets/gone.png"></head><body style="margin:0"><div id="root"></div></body></html>""",
+<link rel="manifest" href="/manifest.json"><link rel="preload" as="image" href="/assets/icon.svg?v=2">
+<link rel="preload" as="image" imagesrcset="/assets/shot.svg?v=1 1x, /assets/shot.svg?v=2 2x">
+<link rel="icon" href="/assets/gone.png"></head><body style="margin:0"><div id="root"></div></body></html>""",
     "assets/index.js": """import { section } from "./chunk.js";
 const root = document.getElementById("root");
 const names = ["Đầu trang", "Giữa trang", "Cuối trang"];
 const draw = () => root.replaceChildren(...names.map((n, i) => section(n, 300 + i * 100)));
 draw();
+fetch('/assets/model.splinecode');
 const base = "/";
 import(base + "assets/words.js").then(w => { names[0] = w.title; setTimeout(draw, 300); });
 """,
@@ -40,6 +47,7 @@ import(base + "assets/words.js").then(w => { names[0] = w.title; setTimeout(draw
     "manifest.json": '{"icons": [{"src": "/assets/icon.svg"}], "screenshots": [{"src": "assets/shot.svg"}]}',
     "assets/icon.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
     "assets/shot.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    "assets/model.splinecode": 'binary-scene-fixture',
 }
 BOXES = {"hero": {"top": 0, "left": 0, "width": 1440, "height": 300},
          "features": {"top": 300, "left": 0, "width": 1440, "height": 400},
@@ -98,9 +106,10 @@ def test_the_saved_app_runs_again_and_its_sections_stay_marked(tmp_path):
             runtime.use_source_snapshot("s1", snapshot, ["hero", "features", "footer"])
             public = runtime._s("s1").workspace.root / "public"
             # what only a visible browser asks for is saved too; a link the original cannot serve is dropped
-            for name in ("manifest.json", "assets/icon.svg", "assets/shot.svg"):
+            for name in ("manifest.json", "assets/icon.svg", "assets/shot.svg", "assets/model.splinecode"):
                 assert (public / name).is_file(), name
             assert "gone.png" not in (public / "reference/index.html").read_text()
+            assert "/assets/shot.svg?v=" not in (public / "reference/index.html").read_text()
             assert runtime._s("s1").source_missing <= {"/assets/gone.png", "/favicon.ico"}
             assert (public / "assets/index.js").read_text() == SITE["assets/index.js"]  # as written, where it was
             # what app/route.ts does: the saved document at "/", every other file from public/
@@ -127,6 +136,109 @@ def test_the_saved_app_runs_again_and_its_sections_stay_marked(tmp_path):
     assert not failed and not errors, (failed, errors)
     assert found == [["hero", "Tiêu đề từ tệp"], ["features", "Giữa trang"], ["footer", "Cuối trang"]]
     assert kept == 3
+
+
+def test_query_assets_do_not_relocate_the_whole_public_folder():
+    mapping = {"https://a.test/static/cube.splinecode": "root/static/cube.splinecode",
+               "https://a.test/static/picture.jpg?w=2": "assets/hash/static/picture-2.jpg",
+               "https://a.test/_next/static/chunk.js": "assets/hash/_next/static/chunk.js"}
+    assert script_prefixes(mapping) == {("https://a.test", "/_next/"): "/reference/assets/hash/_next/"}
+
+
+def test_scene_texture_and_buffer_urls_are_rewritten_without_touching_other_json():
+    base='https://source.test/models/a.gltf'
+    mapping={'https://source.test/texture.png':'root/texture.png', 'https://cdn.test/a.bin':'assets/hash/a.bin'}
+    doc={'asset':{'version':'2.0'},'images':[{'uri':'../texture.png'}],'buffers':[{'uri':'https://cdn.test/a.bin'}]}
+    actual=json.loads(rewrite_scene_asset(json.dumps(doc).encode(),base,mapping))
+    assert actual['images'][0]['uri']=='/texture.png' and actual['buffers'][0]['uri']=='/reference/assets/hash/a.bin'
+    other=b'{"unrelated":"../texture.png"}'
+    assert rewrite_scene_asset(other,base,mapping)==other
+
+
+def test_runtime_asset_urls_resolve_only_to_captured_files(tmp_path):
+    """Run the actual generated handler: hydration builds new optimized-image URLs, without a deployment ID.
+    It must return the saved image, preserve MIME and binary scene bytes, and never proxy an unknown URL.
+    """
+    public = tmp_path / "public"
+    (public / "reference").mkdir(parents=True)
+    resources = []
+    for url, data, mime in (
+        ("https://source.test/_next/image?url=%2Fstatic%2Ffloor.jpg&w=1920&q=100&dpl=old", b"floor1920", "image/jpeg"),
+        ("https://source.test/_next/image?url=%2Fstatic%2Ffloor.jpg&w=3840&q=100", b"floor3840", "image/jpeg"),
+        ("https://source.test/static/cube.splinecode", b"\x00\xffscene", "application/octet-stream"),
+    ):
+        name = "root/static/cube.splinecode" if url.endswith("splinecode") else asset_name(url)
+        file = public / (name[5:] if name.startswith("root/") else "reference/" + name)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        resources.append({"url": url, "file": name, "mime": mime})
+    (public / "reference/SOURCE_MANIFEST.json").write_text(json.dumps({"resources": resources}))
+    (tmp_path / "route.mjs").write_text(ASSET_ROUTE)
+    host = hashlib.sha256(b"https://source.test").hexdigest()[:12]
+    paths = [f"/reference/assets/{host}/_next/image?url=%2Fstatic%2Ffloor.jpg&w=1600&q=100",
+             f"/reference/assets/{host}/_next/image?url=%2Freference%2Fassets%2F{host}%2Fstatic%2Ffloor.jpg&w=3840&q=100&dpl=new",
+             f"/reference/assets/{host}/static/cube.splinecode",
+             f"/reference/assets/{host}/_next/image?url=https%3A%2F%2Funread.test%2Fx.jpg&w=1920",
+             f"/reference/assets/{host}/api/private"]
+    (tmp_path / "test.mjs").write_text('''import {GET} from './route.mjs';
+const out=[];
+for(const path of ''' + json.dumps(paths) + ''') {
+ const response=await GET(new Request('http://local.test'+path));
+ out.push({status:response.status,mime:response.headers.get('content-type'),bytes:[...new Uint8Array(await response.arrayBuffer())]});
+}
+console.log(JSON.stringify(out));''')
+    result = subprocess.run(["node", "test.mjs"], cwd=tmp_path, capture_output=True, text=True, check=True)
+    actual = json.loads(result.stdout)
+    assert [r["status"] for r in actual] == [200, 200, 200, 404, 404]
+    assert bytes(actual[0]["bytes"]) == b"floor1920" and actual[0]["mime"] == "image/jpeg"
+    assert bytes(actual[1]["bytes"]) == b"floor3840"
+    assert bytes(actual[2]["bytes"]) == b"\x00\xffscene"
+
+
+def test_browser_negotiated_image_bytes_are_kept_and_api_payloads_are_excluded(tmp_path):
+    import cv2
+    import numpy as np
+    from http.server import BaseHTTPRequestHandler
+    original = cv2.imencode('.png', np.full((16,16,3), (10,30,180), np.uint8))[1].tobytes()
+    fallback = cv2.imencode('.png', np.full((16,16,3), (180,30,10), np.uint8))[1].tobytes()
+    html = b'<img src="/negotiated"><script>fetch("/api/data")</script>'
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self,*_): pass
+        def do_GET(self):
+            body, mime = (html,'text/html') if self.path=='/' else (b'{"private":"not-an-asset"}','application/json') if self.path=='/api/data' else (original if 'image/' in self.headers.get('Accept','') else fallback,'image/png')
+            self.send_response(200);self.send_header('Content-Type',mime);self.end_headers();self.wfile.write(body)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Site)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    out=tmp_path/'saved'
+    async def run():
+        async with async_playwright() as pw:
+            browser=await pw.chromium.launch();page=await browser.new_page()
+            record_source_responses(page)
+            await page.goto(f'http://127.0.0.1:{server.server_port}/',wait_until='networkidle')
+            await capture_source(page,out,{})
+            await browser.close()
+    try: asyncio.run(run())
+    finally: server.shutdown()
+    manifest=json.loads((out/'SOURCE_MANIFEST.json').read_text())
+    image=next(r for r in manifest['resources'] if r['url'].endswith('/negotiated'))
+    assert (out/image['file']).read_bytes()==original
+    assert not any('/api/data' in r['url'] for r in manifest['resources'])
+
+
+def test_hydrated_scene_is_restarted_from_its_ssr_bootstrap_not_a_live_canvas(tmp_path):
+    site=tmp_path/'site';site.mkdir()
+    (site/'index.html').write_text('<h1>Scene</h1><script type="module" src="/scene.js"></script>')
+    (site/'scene.js').write_text('const c=document.createElement("canvas");c.width=200;c.height=160;document.body.append(c);c.getContext("2d").fillRect(20,20,40,40)')
+    server,url=serve(site);out=tmp_path/'saved'
+    async def run():
+        async with async_playwright() as pw:
+            b=await pw.chromium.launch();page=await b.new_page();record_source_responses(page)
+            await page.goto(url,wait_until='networkidle');await capture_source(page,out,{})
+            await b.close()
+    try:asyncio.run(run())
+    finally:server.shutdown()
+    assert json.loads((out/'SOURCE_MANIFEST.json').read_text())['entry_mode']=='ssr-bootstrap'
+    assert '<canvas' not in (out/'index.html').read_text()
 
 
 def finding(rule, detail, width=None, selector="a", heal="a { color: red }"):

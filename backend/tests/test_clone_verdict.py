@@ -57,6 +57,7 @@ def test_the_rebuild_is_checked_item_by_item_against_it():
 
 def _state(qa=True):
     p = PipelineState(session_id="v", raw_prompt="x", clone=_clone())
+    p.clone.visual_motion = {'status': 'passed', 'exact_pixels': True, 'targets': []}  # verified fixture
     p.qa_passed = qa
     p.qa_failures = [] if qa else ["Tap target 32px < 48px (mobile)"]
     return p

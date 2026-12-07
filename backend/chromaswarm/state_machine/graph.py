@@ -1452,6 +1452,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                             if measured:
                                 conformance = check_conformance(p.clone.design, measured[0], measured[1], missing_fx, skipped)
                                 conformance["healed"] = {"properties": healed, "before": before}
+        if visual := getattr(deps.build, 'visual_motion', None):
+            from chromaswarm.clone.visual_audit import render_report as render_visual
+            try:
+                p.clone.visual_motion = await visual(p.session_id, p.clone.url, motion_report=p.clone.motion_report)
+            except Exception as exc:
+                log.exception('Visual/motion acceptance failed')
+                p.clone.visual_motion = {'status': 'unverified', 'targets': [], 'unverified': [{'reason': str(exc)[:300]}]}
+            write_artifact(p, 'VISUAL_MOTION.md', render_visual(p.clone.visual_motion))
         v = judge_clone(p, conformance, p.clone.sketch_final)
         p.clone_verdict = v.model_dump()
         write_artifact(p, "CLONE_RESULT.md", render_verdict(v, p.clone.url))

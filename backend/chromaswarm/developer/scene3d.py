@@ -74,8 +74,11 @@ def scene_jsx(m: dict, k: int) -> str:
     hidden = ' aria-hidden="true"' if m.get("behind") else ""
     if scene.get("kind") == "three":
         return f'<ThreeScene src="/3d/{sid}" className="{cls}" label={label} behind={{{str(bool(m.get("behind"))).lower()}}} />'
-    if scene.get("kind") == "spline" and str(scene.get("url", "")).startswith("https://"):
-        return f'<SplineScene scene={json.dumps(scene["url"])} className="{cls}" label={label} />'
+    if scene.get("kind") == "spline":
+        if "scene.splinecode" in scene.get("files", []):
+            return f'<SplineScene scene="/3d/{sid}/scene.splinecode" className="{cls}" label={label} />'
+        if str(scene.get("url", "")).startswith("https://"):
+            return f'<SplineScene scene={json.dumps(scene["url"])} className="{cls}" label={label} />'
     if scene.get("kind") == "video":
         return (f'<video className="{cls}" src="/3d/{sid}/loop.webm" autoPlay muted loop playsInline'
                 f'{hidden if hidden else " aria-label=" + label} />')
@@ -181,6 +184,7 @@ type Pointer = { uuid: string; property: "position" | "rotation"; dx: number[]; 
 type Motion = { duration: number; tracks: Track[]; pointer: Pointer[] };
 type Settings = {
   toneMapping?: number; toneMappingExposure?: number; outputColorSpace?: string;
+  pixelRatio?: number; referenceWidth?: number; referenceHeight?: number;
   clearColor?: [number, number, number] | null; clearAlpha?: number; shadows?: boolean; shadowType?: number;
 };
 
@@ -189,6 +193,7 @@ const get = async (url: string) => {
   return r.ok ? r.json() : null;
 };
 
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
 function sample(t: Track, time: number, out: number[]) {
   const n = t.times.length, size = t.property === "quaternion" ? 4 : 3;
   if (!n) return false;
@@ -197,6 +202,10 @@ function sample(t: Track, time: number, out: number[]) {
   const j = Math.min(i + 1, n - 1);
   const span = t.times[j] - t.times[i];
   const f = span > 0 ? Math.min(1, Math.max(0, (time - t.times[i]) / span)) : 0;
+  if (t.property === "quaternion") {
+    qa.fromArray(t.values, i * 4).normalize(); qb.fromArray(t.values, j * 4).normalize();
+    qa.slerp(qb, f).toArray(out); return true;
+  }
   for (let k = 0; k < size; k++) out[k] = t.values[i * size + k] + (t.values[j * size + k] - t.values[i * size + k]) * f;
   return true;
 }
@@ -242,12 +251,10 @@ export function ThreeScene({ src, className, label, behind }: { src: string; cla
         p.property === "position" ? o!.position.toArray() : [o!.rotation.x, o!.rotation.y, o!.rotation.z]]));
       const size = () => {
         const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setPixelRatio(s.pixelRatio ?? window.devicePixelRatio ?? 1);
         renderer.setSize(w, h, false);
-        if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
-          (camera as THREE.PerspectiveCamera).aspect = w / h;
-          (camera as THREE.PerspectiveCamera).updateProjectionMatrix();
-        }
+        // Preserve the reference camera frustum/aspect/zoom. Reframing to fill a wrapper changes
+        // the visible object's size. Responsive variants require their own reference measurements.
       };
       size();
       const resize = new ResizeObserver(size);
@@ -299,7 +306,7 @@ export function ThreeScene({ src, className, label, behind }: { src: string; cla
 
 SPLINE_SCENE = '''"use client";
 
-// The Spline scene of your own page, loaded from the same scene file (Chroma Clone).
+// Captured frontend Spline scene loaded from the saved scene file (Chroma Clone).
 import Spline from "@splinetool/react-spline";
 
 export function SplineScene({ scene, className, label }: { scene: string; className?: string; label: string }) {

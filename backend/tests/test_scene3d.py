@@ -8,7 +8,7 @@ import re
 
 from chromaswarm.agents.planner import Section
 from chromaswarm.clone.motion_check import Model3D, MotionReport
-from chromaswarm.clone.scene3d import capture_scenes, pointer_fit
+from chromaswarm.clone.scene3d import capture_scenes, pointer_fit, spline_source
 from chromaswarm.developer import scene3d
 from chromaswarm.state_machine.graph import Deps, PipelineRunner
 from test_clone import PROMPT, drive, fake_reader
@@ -64,6 +64,33 @@ def test_three_and_spline_are_installed_only_when_a_scene_needs_them():
     frames = section(FRONT)
     assert scene3d.scenes_needed([frames]) == set()
     assert scene3d.scenes_needed([section({**FRONT, "mode": "scene", "scene": {"kind": "three"}})]) == {"three"}
+
+
+def test_self_hosted_spline_is_preferred_to_a_lossy_three_export_only_when_unambiguous():
+    url = "https://resend.com/static/cube.splinecode?v=1"
+    assert spline_source({"pair": 0}, [url, url], 1) == url  # Spline's renderer is also Three.js
+    assert spline_source({"pair": 0}, [url], 2) is None
+    assert spline_source({"spline": url}, [url, "https://other.test/x.splinecode"], 2) == url
+    assert spline_source({}, ["javascript:bad.splinecode", "https://x.test/a.splinecode.js"], 1) is None
+    model = {**FRONT, "mode": "scene", "scene": {"kind": "spline", "url": url, "files": ["scene.splinecode"]}}
+    assert 'scene="/3d/hero-3d-1/scene.splinecode"' in scene3d.scene_jsx(model, 0)
+
+
+def test_a_self_hosted_spline_file_is_saved_with_its_binary_bytes(tmp_path):
+    from test_source_snapshot import serve
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text('''<!doctype html><body style="margin:0"><canvas width="640" height="480"></canvas>
+<script>fetch('/cube.splinecode');</script>''')
+    data = b"\x00\xffspline-fixture"
+    (site / "cube.splinecode").write_bytes(data)
+    server, url = serve(site)
+    try:
+        found = asyncio.run(capture_scenes(url, [{"id": "hero-3d-1", "top": 0, "left": 0, "w": 640, "h": 480}], tmp_path / "scenes"))
+    finally:
+        server.shutdown()
+    assert found == [{"id": "hero-3d-1", "kind": "spline", "url": url + "cube.splinecode", "files": ["scene.splinecode"]}]
+    assert (tmp_path / "scenes/hero-3d-1/scene.splinecode").read_bytes() == data
 
 
 def test_pointer_response_is_a_linear_fit_and_self_motion_is_left_to_the_replay():

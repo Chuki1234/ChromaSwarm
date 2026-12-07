@@ -325,6 +325,9 @@ async def analyse(url: str, owned: bool = False, width: int | None = None, heigh
         browser = await pw.chromium.launch()
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
+            if snapshot_dir:
+                from chromaswarm.clone.source import record_source_responses
+                record_source_responses(page)
             await goto_ready(page, url)
             with contextlib.suppress(Exception):
                 await page.wait_for_load_state("networkidle", timeout=8_000)

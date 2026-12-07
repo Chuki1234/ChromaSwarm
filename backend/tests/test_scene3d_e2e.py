@@ -18,6 +18,7 @@ from playwright.async_api import async_playwright
 
 from chromaswarm.clone.motion_check import DIFF_JS
 from chromaswarm.clone.scene3d import capture_scenes
+from chromaswarm.clone.visual_audit import audit_urls
 from chromaswarm.developer import scene3d
 from chromaswarm.developer.nextjs import NEXT_VERSION, REACT_VERSION
 from chromaswarm.developer.workspace import free_port
@@ -35,7 +36,8 @@ renderer.setClearColor(0x0b1020, 1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(45, 640 / 480, 0.1, 100);
+// Deliberately different from canvas aspect: the rebuild must preserve the source projection.
+const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 100);
 camera.position.set(0, 1.2, 5);
 camera.lookAt(0, 0, 0);
 scene.add(new THREE.AmbientLight(0xffffff, 0.4));
@@ -95,6 +97,11 @@ async def next_app(folder, captured):
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).write_text(content, encoding="utf-8")
     shutil.copytree(captured, folder / "public" / "3d" / "demo")
+    if shared := os.environ.get('CHROMASWARM_E2E_NODE_MODULES'):
+        # Reuse this test's own installed versions on storage-constrained developer machines.
+        # Normal CI still installs the declared package.json dependencies.
+        (folder/'node_modules').symlink_to(shared, target_is_directory=True)
+        return
     proc = await asyncio.create_subprocess_exec("npm", "install", "--prefer-offline", "--no-audit", "--no-fund", cwd=folder,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     out, _ = await proc.communicate()
@@ -128,7 +135,7 @@ def test_a_captured_threejs_scene_is_rebuilt_to_look_the_same(tmp_path):
         app = tmp_path / "app"
         await next_app(app, tmp_path / "still" / "demo")
         port = free_port(3201)
-        dev = await asyncio.create_subprocess_exec("npx", "next", "dev", "-p", str(port), cwd=app, start_new_session=True,
+        dev = await asyncio.create_subprocess_exec("npx", "next", "dev", "--webpack", "-p", str(port), cwd=app, start_new_session=True,
                                                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         try:
             async with async_playwright() as pw:
@@ -151,15 +158,27 @@ def test_a_captured_threejs_scene_is_rebuilt_to_look_the_same(tmp_path):
                 for name, src in (("reference", reference), ("rebuilt", rebuilt), ("tilted", tilted)):
                     (tmp_path / f"{name}.png").write_bytes(base64.b64decode(src.split(",", 1)[1]))
                 await browser.close()
+            # Foreground CV catches a wrong internal size even when a whole-canvas average looks close.
+            with serve(site) as compare_base:
+                visual = await audit_urls(f"{compare_base}/still.html", f"http://localhost:{port}/", tmp_path/'visual',
+                                          targets=[{'selector':'canvas','kind':'three','scroll_y':0}],
+                                          viewports=((1440,900),), checkpoints=(0,100,500), repeat_reference=True)
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(dev.pid, 15)
-        return spin, still, diff, moved
+        return spin, still, diff, moved, visual
 
-    spin, still, diff, moved = asyncio.run(go())
+    spin, still, diff, moved, visual = asyncio.run(go())
     assert spin and spin[0]["kind"] == "three" and spin[0]["tracks"] >= 1  # the spinning group is replayed
     assert still[0]["kind"] == "three" and still[0]["pointer"] >= 1  # the cube follows the pointer
     motion = json.loads((tmp_path / "spin" / "demo" / "motion.json").read_text())
     assert motion["duration"] > 1 and any(t["property"] == "quaternion" for t in motion["tracks"])
     assert diff["diffs"][0] < 0.03, diff  # under 3% of the pixels differ between the page and its rebuild
     assert moved["diffs"][0] > 0.01, moved  # not two blank frames: the rebuild draws the cube and it follows the pointer
+    measured = visual['targets'][0]
+    # Export/rebuild can retain a small material rasterization difference. Require identical visible
+    # geometry and tight photometry, and keep the strict verdict unverified unless pixels truly match.
+    assert measured['repeatability']['exact_pixels'], visual
+    assert all(f['passed'] and f['bbox_error_px'] == 0 and f['foreground_iou'] == 1
+               and f['ssim'] >= .995 for f in measured['frames']), visual
+    assert visual['status'] == ('passed' if measured['exact_pixels'] else 'unverified'), visual

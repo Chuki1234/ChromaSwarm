@@ -1,7 +1,6 @@
-"""Clone, the user's own page: its canvases captured at B2 so the rebuild shows them as they are.
+"""Clone: capture frontend canvases at B2 for reconstruction and subsequent visual verification.
 
-Only for a page the user said is theirs (CloneSource.owned; dropped again if they decline at B3). Each canvas
-measured by the effect check (motion_check.Model3D) becomes one of:
+Each canvas measured by the effect check (motion_check.Model3D) becomes one of:
 
 * `three` — a Three.js scene. An init script, run before the page's own scripts, defines
   `window.__THREE_DEVTOOLS__`: Three.js announces every WebGLRenderer it creates there (even bundled), and the
@@ -10,7 +9,7 @@ measured by the effect check (motion_check.Model3D) becomes one of:
   lights), `camera.json`, `renderer.json` (tone mapping, exposure, colour space, clear colour, shadows) and
   `motion.json` — every object's position / rotation / scale sampled for 4s (replayed as a loop) and how they
   move with the pointer (5 pointer positions, a linear fit).
-* `spline` — a Spline scene: its own `.splinecode` URL, loaded again by the Spline runtime.
+* `spline` — a Spline scene: its `.splinecode` file (including self-hosted scenes), saved and loaded locally.
 * `video` — anything else (hand-written WebGL, a 2D canvas, a scene with post-processing, an oversized scene):
   6s of the canvas recorded with `captureStream` + `MediaRecorder` (`loop.webm`), played as a muted loop.
 
@@ -42,7 +41,19 @@ STEP_MS = 100
 VIDEO_MS = 6000
 POINTER_AT = (("centre", 0.0, 0.0), ("left", -0.8, 0.0), ("right", 0.8, 0.0), ("top", 0.0, -0.8), ("bottom", 0.0, 0.8))
 SAFE_ID = re.compile(r"^[a-z0-9-]{1,80}$")
-SPLINE_URL = re.compile(r"^https://([a-z0-9-]+\.)*spline\.design/[^\s\"'<>]+\.splinecode$")
+SPLINE_URL = re.compile(r"^https?://[^\s\"'<>/]+/[^\s\"'<>?#]+\.splinecode(?:\?[^\s\"'<>#]*)?$", re.I)
+
+
+def spline_source(info: dict, urls: list[str], canvas_count: int) -> str | None:
+    """A viewer identifies its scene directly. Otherwise associate only an unambiguous single scene/canvas.
+
+    Spline also announces a Three renderer: that must not force an export which loses its post-processing.
+    """
+    direct = info.get("spline")
+    if direct and SPLINE_URL.fullmatch(direct):
+        return direct
+    unique = list(dict.fromkeys(u for u in urls if SPLINE_URL.fullmatch(u)))
+    return unique[0] if canvas_count == 1 and len(unique) == 1 else None
 
 INIT_JS = r"""(() => {
   if (window.__csScenes) return;
@@ -104,6 +115,7 @@ EXPORT_JS = r"""(i) => {
   return {
     scene: JSON.stringify(m.scene.toJSON()), camera: JSON.stringify(m.camera.toJSON()), objects,
     settings: { toneMapping: r.toneMapping, toneMappingExposure: r.toneMappingExposure, outputColorSpace: r.outputColorSpace,
+                pixelRatio: r.getPixelRatio(), referenceWidth: r.domElement.clientWidth, referenceHeight: r.domElement.clientHeight,
                 clearColor, clearAlpha: r.getClearAlpha ? r.getClearAlpha() : 1,
                 shadows: !!(r.shadowMap && r.shadowMap.enabled), shadowType: r.shadowMap ? r.shadowMap.type : undefined },
   };
@@ -250,11 +262,18 @@ async def capture_scenes(url: str, models: list[dict], out_dir: Path, *, sample_
                 folder = out_dir / mid
                 shutil.rmtree(folder, ignore_errors=True)
                 entry = None
-                spline = info.get("spline") or (splines[0] if len(set(splines)) == 1 and info["pair"] < 0 else None)
+                spline = spline_source(info, splines, await page.locator("canvas").count())
                 try:
-                    if spline and SPLINE_URL.match(spline):
-                        entry = {"kind": "spline", "url": spline}
-                    elif info["pair"] >= 0:
+                    if spline:
+                        with contextlib.suppress(Exception):
+                            response = await context.request.get(spline, timeout=20000)
+                            if response.ok and int(response.headers.get("content-length") or 0) <= MAX_SCENE_BYTES:
+                                data = await response.body()
+                                if data and len(data) <= MAX_SCENE_BYTES:
+                                    folder.mkdir(parents=True, exist_ok=True)
+                                    (folder / "scene.splinecode").write_bytes(data)
+                                    entry = {"kind": "spline", "url": spline, "files": ["scene.splinecode"]}
+                    if entry is None and info["pair"] >= 0:
                         entry = await _three(page, info["pair"], info["rect"], folder, sample_ms)
                     if entry is None:
                         entry = await _video(page, box, folder, video_ms)

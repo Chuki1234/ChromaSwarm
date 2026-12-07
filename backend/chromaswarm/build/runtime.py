@@ -31,6 +31,7 @@ from chromaswarm.design.dept import TokenChange, TokenFile, fix_contrast, repair
 from chromaswarm.developer.content import PageCopy, copy_for
 from chromaswarm.developer.order import order_file
 from chromaswarm.developer.site import SiteInfo, site_file
+from chromaswarm.developer.source_assets import ASSET_ROUTE
 from chromaswarm.developer.nextjs import routes_file
 from chromaswarm.developer.nextjs import (WorkspaceFile, content_file, heal_file, images_file, match_file, motion_file,
                                          page_file, render_section, scaffold, skeleton, style_file, style_pages,
@@ -264,6 +265,7 @@ class LocalBuildRuntime:
             s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="public/reference/index.html",
                               content=entry.read_text().replace("</head>", f"<style>{css}</style></head>")))
         s.workspace.remove_file(Step.B9_DEVELOP, "app/page.tsx")
+        s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="app/reference/assets/[...path]/route.js", content=ASSET_ROUTE))
         s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="app/route.ts", content='''import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 export const dynamic = "force-dynamic";
@@ -1109,6 +1111,22 @@ export async function GET() {
             return None
         finally:
             await page.close()
+
+    async def visual_motion(self, session: str, reference_url: str, motion_report: dict | None = None) -> dict:
+        """Isolated, anonymous render comparison; it never instruments or freezes the user's preview."""
+        from chromaswarm.clone.visual_audit import audit_urls, render_report
+        s = self._s(session)
+        url = (s.base_url or (s.page.url if s.page else '')).rstrip('/') + (s.route if s.route != '/' else '')
+        if not url:
+            return {'status': 'unverified', 'targets': [], 'unverified': [{'reason': 'No preview URL'}]}
+        out = self.root / session / 'artifacts' / 'visual-motion'
+        motion = motion_report or {}
+        hints = [t for t in motion.get('targets', []) if t.get('selector')]
+        hints += [{**c, 'hover': True} for c in motion.get('controls', []) if c.get('selector') and c.get('changes')]
+        hints = [{**h, 'measured_width': frame.width()} for h in hints]
+        result = await audit_urls(reference_url, url, out, hints=hints)
+        (out / 'VISUAL_MOTION.md').write_text(render_report(result), encoding='utf-8')
+        return result
 
     async def fidelity(self, session: str, reference_url: str, shots: Path | None = None) -> Fidelity | None:
         """Clone mode: read the reference and the rebuilt page with the same reader (clean tabs, no
