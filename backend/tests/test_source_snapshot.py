@@ -10,7 +10,9 @@ import asyncio
 import functools
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 from playwright.async_api import async_playwright
 
@@ -18,7 +20,7 @@ from chromaswarm.build import runtime as runtime_module
 from chromaswarm.build.runtime import LocalBuildRuntime
 from chromaswarm.clone import components as cmp
 from chromaswarm.qa.master import QaFailure, QaReport, QaTest
-from chromaswarm.clone.source import capture_linked, capture_source, linked_targets, local_url, root_path
+from chromaswarm.clone.source import asset_name, capture_linked, capture_source, linked_targets, local_url, root_path
 
 SITE = {
     "index.html": """<!doctype html><html><head><meta charset=utf-8><title>App</title>
@@ -61,6 +63,19 @@ def test_a_file_keeps_its_own_address_only_when_the_rebuilt_app_can_serve_it():
                 "https://a.test/api/data", "https://a.test/", "https://a.test/a/%2e%2e/x.js", "https://a.test/reference/x.js"):
         assert root_path(url, page) is None, url
     assert local_url("root/assets/x.js") == "/assets/x.js" and local_url("assets/ab/x.js") == "/reference/assets/ab/x.js"
+
+
+def test_a_saved_name_reads_the_same_on_disk_and_in_the_pages_address():
+    """The server decodes the address before it looks for the file, so a name with "%40" in it is never found."""
+    urls = ("https://cdn.test/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js",
+            "https://cdn.test/f/My%20Font.woff2", "https://cdn.test/f/My_Font.woff2", "https://cdn.test/f/ảnh nền.png",
+            "https://cdn.test/css2?family=Roboto+Slab:wght@400")
+    names = [asset_name(u) for u in urls]
+    assert names[0].endswith("/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js")
+    assert len(set(names)) == len(names)
+    for url, name in zip(urls, names):
+        assert "%" not in name and unquote(local_url(name)) == local_url(name), url
+        assert name.endswith(Path(url.split("?")[0]).suffix), url
 
 
 def test_the_saved_app_runs_again_and_its_sections_stay_marked(tmp_path):

@@ -19,7 +19,7 @@ import json
 import mimetypes
 import re
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from playwright.async_api import async_playwright
 
@@ -29,6 +29,7 @@ from chromaswarm.playwright_engine.style_dna_scraper import SETTLE_JS
 PREFIX = '/reference/'
 ROOT_DIR = 'root'
 PLAIN = re.compile(r'^[A-Za-z0-9._~@-]+$')
+UNSAFE = re.compile(r'[^A-Za-z0-9._~@-]+')
 OWNED = {'_next', 'reference', '__nextjs'}  # first path segments the rebuilt app serves itself
 URLS = re.compile(r'''url\(\s*["']?([^"')]+)["']?\s*\)|@import\s+["']([^"']+)["']''', re.I)
 IMPORTS = re.compile(r'''(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)["']([^"']+)["']''')
@@ -39,13 +40,25 @@ MAX_LINKED = 8  # pages the cloned page leads to, opened only to save the files 
 LINKED_TYPES = {'script', 'stylesheet', 'image', 'font', 'media'}  # files, never the data an API answers
 
 
+def saved_segment(part: str) -> str:
+    """One folder or file name that reads the same on disk and in an address. The server decodes an address
+    before it looks for the file, so a name holding "%40" is never found; "@" and "~" stay as they are."""
+    if PLAIN.match(part):
+        return part
+    suffix = Path(part).suffix
+    if not PLAIN.match(suffix):
+        suffix = ''
+    stem = UNSAFE.sub('_', part.removesuffix(suffix))[:80]
+    return f'{stem}-{hashlib.sha256(part.encode()).hexdigest()[:8]}{suffix}'
+
+
 def asset_name(url: str) -> str:
     u = urlsplit(url)
     host = hashlib.sha256(f'{u.scheme}://{u.netloc}'.encode()).hexdigest()[:12]
-    parts = [quote(p, safe='._-') for p in u.path.split('/') if p and p not in ('.', '..')]
+    parts = [saved_segment(p) for p in u.path.split('/') if p and p not in ('.', '..')]
     path = '/'.join(parts) or 'index'
     if u.query:
-        path += '-' + hashlib.sha256(u.query.encode()).hexdigest()[:12] + (Path(u.path).suffix or '')
+        path += '-' + hashlib.sha256(u.query.encode()).hexdigest()[:12] + Path(path).suffix
     return f'assets/{host}/{path}'
 
 
@@ -199,7 +212,7 @@ async def capture_source(page, out: Path, boxes: dict[str, dict]) -> dict:
         u = urlsplit(url)
         first = u.path.strip('/').split('/')[0]
         if '/' in u.path.strip('/') and first:
-            root_prefixes[(f'{u.scheme}://{u.netloc}', '/' + first + '/')] = PREFIX + name.split('/')[0] + '/' + name.split('/')[1] + '/' + first + '/'
+            root_prefixes[(f'{u.scheme}://{u.netloc}', '/' + first + '/')] = PREFIX + '/'.join(name.split('/')[:3]) + '/'
     for url, (data, mime) in bodies.items():
         if 'css' in mime or urlsplit(url).path.endswith('.css'):
             data = rewrite_css(data.decode('utf-8', errors='replace'), url, mapping).encode()
