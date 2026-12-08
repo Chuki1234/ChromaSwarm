@@ -6,6 +6,7 @@ import { SketchCard, type SketchResult } from "@/components/sketch-card";
 import { BuildPanel } from "@/components/build-panel";
 import { useAttachments } from "@/components/attachments";
 import { ChatComposer } from "@/components/chat-composer";
+import { PhotoChoices, type FoundPhoto } from "@/components/photo-choices";
 import type { WebSearchMode } from "@/components/chat-attachments";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -154,7 +155,7 @@ type Item =
   | { kind: "user"; text: string; web?: boolean }
   // live = a progress notice while Chroma works (no question waiting): shown inside that step's activity block.
   // sources = the pages a web search answer came from.
-  | { kind: "assistant"; text: string; tone?: "error"; step?: string; live?: boolean; at?: number; sources?: Source[] }
+  | { kind: "assistant"; text: string; tone?: "error"; step?: string; live?: boolean; at?: number; sources?: Source[]; photos?: FoundPhoto[] }
   | { kind: "question"; sig: string; q: Question; note: string | null }
   | { kind: "motion"; report: MotionReport }
   | { kind: "analysis"; text: string }
@@ -218,6 +219,7 @@ export function PipelineConsole() {
   const [status, setStatus] = useState<Status>("connecting");
   const [busy, setBusy] = useState(false);
   const [webSearch, setWebSearch] = useState(false); // composer mode: stays on until the user turns it off
+  const [picked, setPicked] = useState<string[]>([]);
   const [searching, setSearching] = useState(false); // a web search answer is on its way
   const [items, setItems] = useState<Item[]>([]);
   const [activeSession, setActiveSession] = useState<string>();
@@ -327,8 +329,10 @@ export function PipelineConsole() {
           : [...it, { kind: "page", text: msg.text, url: msg.url, status: msg.status }]);
       } else if (msg.type === "chat") {
         const web = msg.web === true;
-        setItems((it) => [...it, msg.role === "user" ? { kind: "user", text: msg.text, web }
-          : { kind: "assistant", text: msg.text, sources: Array.isArray(msg.sources) ? msg.sources : undefined }]);
+        if (Array.isArray(msg.picked)) setPicked(msg.picked);  // the photos chosen for the page (developer/photo_search.py)
+        if (msg.text) setItems((it) => [...it, msg.role === "user" ? { kind: "user", text: msg.text, web }
+          : { kind: "assistant", text: msg.text, sources: Array.isArray(msg.sources) ? msg.sources : undefined,
+              photos: Array.isArray(msg.photos) && msg.photos.length ? msg.photos : undefined }]);
         setSearching(msg.role === "user" && web);
         // user echo: the reply is on its way. Chroma's reply: done — an answer to a question ("Bento là gì?")
         // comes with no new state, so waiting for one would leave the composer locked.
@@ -610,6 +614,7 @@ export function PipelineConsole() {
                       <p className={`whitespace-pre-wrap leading-relaxed ${it.tone === "error" ? "text-danger" : "text-fg"}`}
                         role={it.tone === "error" ? "alert" : undefined}>{it.text}</p>
                       {it.sources && <Sources sources={it.sources} />}
+                      {it.photos && <PhotoChoices photos={it.photos} picked={picked} onUse={(urls) => send({type: "photos", urls})} />}
                     </Assistant>
                   ) : it.kind === "motion" ? (
                     <Assistant key={i}><MotionCard report={it.report} /></Assistant>

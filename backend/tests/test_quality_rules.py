@@ -7,7 +7,8 @@ import pytest
 from chromaswarm.agents import llm
 from chromaswarm.agents.planner import design_inputs
 from chromaswarm.developer.app_pages import format_price
-from chromaswarm.developer.content import build_copy, named_brand, site_name
+from chromaswarm.developer.content import build_copy
+from chromaswarm.developer.creative_copy import named_brand, site_name
 from chromaswarm.developer.industry import detect
 from chromaswarm.developer.photos import NO_PHOTO, TOPICS, item_photos
 from chromaswarm.engines.design_spec import neutral_actions, build_design_spec

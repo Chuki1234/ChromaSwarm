@@ -4,11 +4,29 @@ import pytest
 
 from chromaswarm.developer.content import build_copy
 from chromaswarm.developer.copywriter import facts_for, validate
-from chromaswarm.developer.industry import (BAKERY, BEAUTY, CAFE, CLINIC, FASHION, FOOD, FURNITURE, HAIR, NAIL, RESTAURANT,
-                                            RULES, SPA, detect, stray)
+from chromaswarm.developer.industry import (
+    BAKERY,
+    BEAUTY,
+    CAFE,
+    CLINIC,
+    FASHION,
+    FOOD,
+    FURNITURE,
+    HAIR,
+    NAIL,
+    RESTAURANT,
+    RULES,
+    SAAS_BOOKING,
+    SAAS_HR,
+    SAAS_LMS,
+    SAAS_SALES,
+    SPA,
+    detect,
+    stray,
+)
 from chromaswarm.developer.real_content import fields
 from chromaswarm.qa.ai_tells import copy_tells
-from chromaswarm.state_machine.pipeline_state import Domain, PipelineState, Pillars
+from chromaswarm.state_machine.pipeline_state import Domain, Pillars, PipelineState
 
 E, B = Domain.ECOMMERCE, Domain.BOOKING
 
@@ -27,6 +45,11 @@ E, B = Domain.ECOMMERCE, Domain.BOOKING
     ("spa gội đầu dưỡng sinh quận 3", B, SPA),
     ("web bán hàng online", E, None),
     ("đặt lịch tư vấn tài chính", B, None),
+    ("Phần mềm Sổ Nhanh giúp quán nhỏ quản lý đơn hàng và kho trên điện thoại", Domain.SAAS, SAAS_SALES),
+    ("app đặt lịch cho tiệm tóc và spa", Domain.SAAS, SAAS_BOOKING),
+    ("phần mềm chấm công và tính lương", Domain.SAAS, SAAS_HR),
+    ("nền tảng khóa học online cho giáo viên", Domain.SAAS, SAAS_LMS),
+    ("công cụ quản lý dự án cho nhóm", Domain.SAAS, None),
 ])
 def test_the_prompt_picks_the_industry(prompt, domain, pack):
     assert detect(prompt, domain) is pack
@@ -86,3 +109,13 @@ def test_copywriter_sends_back_a_field_written_for_another_industry():
            "cards": [], "faqs": [[q, a] for q, a in base.faqs], "categories": base.categories}
     out = validate(raw, base, facts)
     assert out["subhead"] == base.subhead and out["headline"] == "Bánh ra lò mỗi sớm"
+
+
+def test_a_software_page_shows_its_own_records_and_a_screen_per_row():
+    from chromaswarm.developer.creative_sections import screen_props
+    copy = build_copy(state("Phần mềm Sổ Nhanh giúp quán nhỏ quản lý đơn hàng và kho trên điện thoại", Domain.SAAS))
+    assert copy.preview_nav[:2] == ["Đơn hàng", "Kho"] and "Đơn" in copy.preview_rows[0][0]
+    screens = screen_props(copy)
+    assert len(screens) == 3 and len({sc["title"] for sc in screens}) == 3
+    assert [sc["on"] for sc in screens] == [0, 1, 3]  # orders, stock, report: each row lights its own menu item
+    assert len({sc["rows"][0]["name"] for sc in screens}) == 3

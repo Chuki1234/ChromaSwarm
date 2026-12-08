@@ -145,15 +145,27 @@ def test_partial_prompt_asks_only_what_is_missing(tmp_path):
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, brief_reader=reader))
     snap = drive_to(runner, "part", ["creative", "web bán nến thơm cho dân văn phòng 25-35 tuổi, phong cách sang trọng, nền kem",
                                      "landing"])
-    assert snap["question"]["key"] == "layout"  # theme and colour came from the prompt; no surface question
-    note = snap["question"].get("note") or ""
-    assert "Chỉ còn thiếu" in note and "nút QUAN TRỌNG NHẤT" in note and "khách hàng & nút" not in note
-    snap = drive_to_more(runner, "part", ["narrative", "balanced"])
-    assert snap["question"]["key"] == "scope"
-    assert "dân văn phòng" in snap["question"]["text"] and "nút" in snap["question"]["text"]  # asks only the CTA
-    snap = drive_to_more(runner, "part", ["Đặt mua"])  # only the missing half
+    q = snap["question"]
+    assert q["kind"] == "pillars"  # theme and colour came from the prompt: the rest in one card, no surface question
+    assert [g["key"] for g in q["groups"]] == ["layout", "margins", "scope"]
+    assert "dân văn phòng" in q["groups"][2]["text"] and "nút" in q["groups"][2]["text"]  # asks only the CTA
+    assert "Chỉ còn thiếu" in (q.get("note") or "")
+    snap = drive_to_more(runner, "part", [{"pillars": {"layout": "narrative", "margins": "balanced", "scope": "Đặt mua"}}])
     p = snap["pipeline"]
     assert p.pillars.scope == "dân văn phòng 25-35 tuổi; Đặt mua" and p.step is Step.B4_ASSETS
+
+
+def test_grouped_answer_keeps_what_is_clear_and_asks_the_rest_again(tmp_path):
+    reader = lambda text: Brief(theme="editorial-luxury", mode="warm-paper") if "nến" in text else Brief(margins="airy")  # noqa: E731
+    runner = PipelineRunner(Deps(artifacts_root=tmp_path, brief_reader=reader))
+    snap = drive_to(runner, "grp", ["creative", "web bán nến thơm, phong cách sang trọng, nền kem", "landing"])
+    assert snap["question"]["kind"] == "pillars"
+    snap = drive_to_more(runner, "grp", [{"pillars": {"layout": "catalog", "margins": "???"}}])  # unclear: not guessed
+    p = snap["pipeline"]
+    assert p.pillars.layout == "catalog" and p.pillars.margins is None and snap["question"]["kind"] == "pillars"
+    assert [g["key"] for g in snap["question"]["groups"]] == ["margins", "scope"]
+    snap = drive_to_more(runner, "grp", ["mình thích thoáng đãng"])  # one free message, read for every missing pillar
+    assert snap["pipeline"].pillars.margins == "airy" and snap["question"]["key"] == "scope"
 
 
 def drive_to_more(runner, sid, answers):
@@ -186,8 +198,31 @@ def test_negated_and_unaccented_quotes():
     assert b.mode == "dark"  # typed without diacritics
 
 
+def test_a_no_in_one_clause_does_not_reach_the_next():
+    from chromaswarm.agents.brief import negated
+    prompt = "khoảng cách vừa phải không quá chật. Khách là dân văn phòng 24-40 tuổi"
+    assert not negated("Khách là dân văn phòng 24-40 tuổi", prompt)
+    assert not negated("nut Dat ca phe", "khach dan van phong dung dien thoai, nut Dat ca phe")  # "dùng" typed bare
+    assert negated("nen toi", "shop my pham, dung lam nen toi")  # "đừng làm" typed bare
+    assert negated("nền tối", "shop mỹ phẩm, đừng nền tối")
+
+
+def test_no_photos_said_without_diacritics():
+    from chromaswarm.agents.brief import _literal_facts
+    assert _literal_facts("web ca phe, chua co anh")["assets_said"] and _literal_facts("Chưa có ảnh, dùng ảnh mẫu")["assets_said"]
+    assert not _literal_facts("web bán ảnh cưới")["assets_said"]
+
+
 def test_a_background_colour_is_not_a_style():
     prompt = "web bán trà, màu thương hiệu #2E7D32, nền giấy kem"
     assert validate({"theme": "warm-organic", "evidence": {"theme": "nền giấy kem"}}, prompt).theme is None
     assert validate({"theme": "warm-organic", "evidence": {"theme": "phong cách ấm áp"}},
                     "web bán trà, phong cách ấm áp").theme == "warm-organic"
+
+
+def test_a_landing_page_is_the_home_page_where_there_is_no_landing(tmp_path):
+    reader = lambda text: Brief(page="landing", theme="warm-organic")  # noqa: E731
+    runner = PipelineRunner(Deps(artifacts_root=tmp_path, brief_reader=reader))
+    snap = drive_to(runner, "lp", ["creative", "Làm landing page đặt lịch spa Nhà Mây, phong cách ấm áp"])
+    p = snap["pipeline"]
+    assert p.selected_page == "home" and snap["question"]["key"] != "selected_page"  # booking sites have no "landing"

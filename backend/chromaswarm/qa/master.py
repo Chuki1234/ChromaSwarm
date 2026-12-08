@@ -387,6 +387,8 @@ async def test_design_compliance(page: Page, swarm: SwarmOverlay, scale: TypeSca
     fails += component_failures(comp, slop["text"])
     if creative:  # the reference's own look wins in Clone mode
         fails += skill_failures(await _probe(page, "skill"))
+        from chromaswarm.qa import creative_layout  # Creative-only rules live in their own files (qa/creative_layout.py)
+        fails += await creative_layout.failures(page)
         if (fonts.get("heading") or "").lower() in DEFAULT_DISPLAY_FONTS:
             fails.append(QaFailure(test=4, rule="design-md-display-font", selector="h1, h2, h3",
                                    detail=f"tiêu đề dùng phông mặc định “{fonts['heading']}” (DESIGN.md: cấm Inter/Roboto/"

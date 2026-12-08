@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="vi">
+<head><meta charset="utf-8"><title>Creative layout clean</title>
+<style>body { font-family: sans-serif; margin: 0 24px; } .btn { padding: 8px 12px; }
+.row { display:grid; grid-template-columns:1fr 1fr; gap:16px; max-width:520px; } .row > article { display:flex; flex-direction:column; gap:8px; }
+.row .btn { margin-top:auto; } .metrics { display:grid; grid-template-columns:1fr 1fr; grid-auto-rows:auto; max-width:440px; }
+.metric { display:grid; grid-row:span 2; grid-template-rows:subgrid; } .metric dt { font-size:32px; }</style></head>
+<body>
+  <dl class="metrics"><div class="metric"><dt>14 ngày</dt><dd>dùng thử</dd></div><div class="metric"><dt>3 kênh</dt><dd>bán hàng trên ba sàn cùng một lúc</dd></div></dl>
+  <div class="row">
+    <article><h3>Gói A</h3><p>Ngắn.</p><button type="button" class="btn">Chọn gói A</button></article>
+    <article><h3>Gói B</h3><p>Một ghi chú dài hơn hẳn, chạy qua nhiều dòng; nút vẫn nằm ở đáy thẻ.</p><button type="button" class="btn">Chọn gói B</button></article>
+  </div>
+  <p style="margin-top:200px">Hết trang</p>
+</body>
+</html>

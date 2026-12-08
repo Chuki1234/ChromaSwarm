@@ -15,14 +15,16 @@ import { ChatComposer } from "@/components/chat-composer";
 export type Option = { value: string; label: string; hint: string };
 export type Question = {
   step: string;
-  kind: "text" | "choice" | "mode" | "clone_source" | "assets" | "recommend_url" | "clone_content" | "approval" | "info" | "handover";
+  kind: "text" | "choice" | "pillars" | "mode" | "clone_source" | "assets" | "recommend_url" | "clone_content" | "approval" | "info" | "handover";
   key: string;
   text: string;
   options: Option[];
   recommended: string | null;
   allow_free_text: boolean;
   note: string | null;
+  groups?: PillarGroup[]; // kind "pillars": every pillar still missing, asked at once
 };
+export type PillarGroup = { key: string; label: string; text: string; options: Option[]; free_text: boolean; placeholder: string; optional?: boolean };
 export type Answer = { value: unknown; label: string };
 
 import { type AttachmentTools } from "@/components/attachments";
@@ -51,6 +53,7 @@ export function QuestionCard({ question: q, notice, state, busy, onAnswer, chatM
       )}
       <p className="max-w-[72ch] whitespace-pre-line text-lg leading-relaxed">{q.text}</p>
       {(q.kind === "choice" || q.kind === "mode") && <Choice q={q} busy={busy} onAnswer={onAnswer} hideFreeText={chatMode} />}
+      {q.kind === "pillars" && <Pillars q={q} busy={busy} onAnswer={onAnswer} />}
       {q.kind === "text" && !chatMode && <FreeText busy={busy} onAnswer={onAnswer} placeholder={PLACEHOLDERS[q.key]} />}
       {q.kind === "clone_source" && <CloneSource busy={busy} onAnswer={onAnswer} attachments={attachments} />}
       {q.kind === "recommend_url" && <RecommendUrl busy={busy} onAnswer={onAnswer} />}
@@ -89,6 +92,72 @@ function Choice({ q, busy, onAnswer, hideFreeText = false }: { q: Question; busy
         ))}
       </div>
       {q.allow_free_text && !hideFreeText && <FreeText busy={busy} onAnswer={onAnswer} placeholder="Hoặc mô tả bằng lời của bạn…" />}
+    </div>
+  );
+}
+
+/** The pillars a prompt left unsaid, in one card: pick per group (or type), send once. Unanswered ones are asked again. */
+function Pillars({ q, busy, onAnswer }: { q: Question; busy: boolean; onAnswer: Props["onAnswer"] }) {
+  const groups = q.groups ?? [];
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const value = (g: PillarGroup) => {
+    const p = picked[g.key] ?? "", t = (typed[g.key] ?? "").trim();
+    return g.key === "color" ? [p, t].filter(Boolean).join(" ") : t || p;
+  };
+  const required = groups.filter((g) => !g.optional);
+  const done = required.filter((g) => value(g)).length;
+  const send = () => {
+    const pillars = Object.fromEntries(groups.map((g) => [g.key, value(g)]).filter(([, v]) => v));
+    const label = groups.filter((g) => value(g)).map((g) => {
+      const o = g.options.find((x) => x.value === picked[g.key]);
+      return `${g.label}: ${[o?.label, (typed[g.key] ?? "").trim()].filter(Boolean).join(", ")}`;
+    }).join(" · ");
+    onAnswer({ value: { pillars }, label });
+  };
+  return (
+    <div className="flex flex-col gap-6" data-swarm-section="pillars">
+      {groups.map((g, gi) => (
+        <fieldset key={g.key} className="flex flex-col gap-3 border-0 p-0">
+          <legend className="mb-1 text-sm font-medium">
+            <span className="mr-2 inline-grid size-6 place-items-center rounded-full bg-surface text-xs tabular-nums text-fg-2" aria-hidden>{gi + 1}</span>
+            {g.label}{value(g) && <span className="ml-2 text-xs font-normal text-accent">Đã chọn</span>}
+          </legend>
+          <p className="max-w-[72ch] text-sm text-fg-2">{g.text}</p>
+          {g.options.length > 0 && (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {g.options.map((o) => {
+                const on = picked[g.key] === o.value;
+                return (
+                  <Button variant="choice" key={o.value} type="button" disabled={busy} aria-pressed={on}
+                    data-swarm-id={`pillar-${g.key}-${o.value}`} data-swarm-role="button"
+                    onClick={() => setPicked((s) => ({ ...s, [g.key]: on ? "" : o.value }))}
+                    className={`flex-col items-start gap-1 p-3 text-left ${on ? "border-accent bg-accent-soft" : ""}`}>
+                    <span className="text-sm font-medium">{o.label}</span>
+                    {o.hint && <span className="text-xs text-fg-3">{o.hint}</span>}
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+          {g.free_text && (
+            <>
+              <Label htmlFor={`pillar-${g.key}`} className="sr-only">{g.label}</Label>
+              <Input id={`pillar-${g.key}`} value={typed[g.key] ?? ""} disabled={busy} placeholder={g.placeholder}
+                onChange={(e) => setTyped((s) => ({ ...s, [g.key]: e.target.value }))}
+                data-swarm-id={`pillar-${g.key}-text`} data-swarm-role="input" className="h-12" />
+            </>
+          )}
+        </fieldset>
+      ))}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" size="lg" disabled={busy || !done} onClick={send} data-swarm-id="pillars-send" data-swarm-role="button">
+          {done === required.length || !done ? "Gửi" : `Gửi ${done}/${required.length} mục`}
+        </Button>
+        <span className="text-sm text-fg-2" aria-live="polite">
+          {done === required.length ? "Đủ rồi." : done ? "Mục chưa chọn mình hỏi lại sau." : "Chọn ở từng mục, hoặc trả lời chung trong ô chat."}
+        </span>
+      </div>
     </div>
   );
 }

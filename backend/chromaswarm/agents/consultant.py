@@ -39,6 +39,8 @@ class Question(BaseModel):
     recommended: str | None = None
     allow_free_text: bool = True
     note: str | None = None  # e.g. "answer was unclear, please pick one"
+    # kind "pillars": every pillar still missing, asked at once: [{key, label, text, options, free_text, placeholder}]
+    groups: list[dict] = []
 
 
 class ConsultantAgent(Protocol):
