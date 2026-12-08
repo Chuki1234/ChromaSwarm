@@ -115,7 +115,24 @@ def test_a_software_page_shows_its_own_records_and_a_screen_per_row():
     from chromaswarm.developer.creative_sections import screen_props
     copy = build_copy(state("Phần mềm Sổ Nhanh giúp quán nhỏ quản lý đơn hàng và kho trên điện thoại", Domain.SAAS))
     assert copy.preview_nav[:2] == ["Đơn hàng", "Kho"] and "Đơn" in copy.preview_rows[0][0]
-    screens = screen_props(copy)
+    screens = screen_props(copy)[:3]  # the story rows take the first three; the feature list may use the rest
     assert len(screens) == 3 and len({sc["title"] for sc in screens}) == 3
     assert [sc["on"] for sc in screens] == [0, 1, 3]  # orders, stock, report: each row lights its own menu item
     assert len({sc["rows"][0]["name"] for sc in screens}) == 3
+
+
+def test_a_software_feature_list_shows_each_features_own_screen_never_a_stock_photo():
+    from chromaswarm.agents.planner import BRIEF_SECTIONS
+    from chromaswarm.developer.creative_sections import feature_screens
+    from chromaswarm.developer.nextjs import BY_STRUCTURE
+    copy = build_copy(PipelineState(session_id="f", raw_prompt="Phần mềm Sổ Nhanh quản lý đơn hàng và kho",
+                                    domain=Domain.SAAS, selected_page="landing", mode="creative"))
+    shown = {sc["title"]: sc["rows"][0]["name"] for sc in feature_screens(copy, [i.name for i in copy.cards])}
+    assert shown["Nhập hàng"].startswith("Áo thun") and shown["Khách hàng"].startswith("Chị Thảo")
+    for kind in ("work", "collection"):
+        sec = BRIEF_SECTIONS[kind]
+        tsx = BY_STRUCTURE[sec.structure](sec, copy)
+        assert "{...FEATURES_SHOWN[" in tsx and "<Art label={it.name} src={it.image}" not in tsx, kind
+        assert 'import { ProductPreview } from "@/components/ProductPreview"' in tsx
+    clone = copy.model_copy(update={"mark": ""})  # Clone: the shared template as it was
+    assert "FEATURES_SHOWN" not in BY_STRUCTURE["bento"](BRIEF_SECTIONS["collection"], clone)

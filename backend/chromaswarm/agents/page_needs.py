@@ -77,8 +77,20 @@ def missing(sections: list[Section], state: PipelineState) -> list[str]:
     return out
 
 
+def _draws_its_product(state: PipelineState) -> bool:
+    """Software with no screenshot of its own: the page draws the product's interface (content.product_ui)."""
+    from chromaswarm.developer.uploads import own_files  # local: keeps planner import-light
+    return state.domain is Domain.SAAS and not own_files(state, "product-image") \
+        and not any(a.get("kind") == "image" for a in state.attachments)
+
+
 def complete(sections: list[Section], state: PipelineState) -> list[Section]:
-    """`sections` with the missing parts added before the FAQ (else the closing band, else the footer)."""
+    """`sections` with the missing parts added before the FAQ (else the closing band, else the footer).
+    Software without its own screenshots lists its plans as plans: a product grid would set each plan on a stock
+    photo of an office (a layout style's `products` swap), so that grid becomes the pricing section."""
+    if _draws_its_product(state) and any(s.structure == "grid-4" for s in sections) and _has_prices(state):
+        sections = [BRIEF_SECTIONS["pricing"].model_copy(deep=True, update={"surface": s.surface})
+                    if s.structure == "grid-4" else s for s in sections]
     add = missing(sections, state)
     if not add:
         return sections

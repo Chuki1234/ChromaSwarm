@@ -33,3 +33,10 @@ def test_clone_pages_are_left_as_read():
     st = state("Phần mềm Sổ Nhanh quản lý đơn hàng và kho", Domain.SAAS)
     st.mode = "clone"
     assert "pricing" not in [s.id for s in page_sections(st)]
+
+
+def test_software_without_screenshots_lists_its_plans_as_plans_not_on_stock_photos():
+    st = state("Phần mềm chấm công và tính lương", Domain.SAAS)
+    st.pillars.layout_style = "bento-grid"  # this style shows a product grid; software has no products to photograph
+    structures = [s.structure for s in page_sections(st)]
+    assert "grid-4" not in structures and structures.count("price-plans") == 1

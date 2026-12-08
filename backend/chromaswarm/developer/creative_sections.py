@@ -343,7 +343,7 @@ def _with_worded_figures(render):
     return wrapped
 
 
-def screen_props(c: PageCopy) -> list[dict]:
+def screen_props(c: PageCopy, every: bool = False) -> list[dict]:
     """One app screen per story row (software packs): the row about stock shows the stock screen, and so on."""
     from chromaswarm.developer.app_pages import preview_props
     from chromaswarm.developer.industry import RULES
@@ -353,7 +353,8 @@ def screen_props(c: PageCopy) -> list[dict]:
     base = preview_props(c)
     return [{**base, "title": sc["title"], "on": min(int(sc.get("on", 0)), len(base["nav"]) - 1),
              "figures": [list(f) for f in sc["figures"]],
-             "rows": [{"name": n, "meta": m, "status": st} for n, m, st in sc["rows"]]}
+             "rows": [{"name": n, "meta": m, "status": st} for n, m, st in sc["rows"]],
+             **({"_words": _fold(" ".join([sc["title"], *sc.get("words", [])]))} if every else {})}
             for sc in pack.get("screens", [])]
 
 
@@ -374,6 +375,61 @@ def _with_screens(render):
     return wrapped
 
 
+def _fold(text: str) -> set[str]:
+    import unicodedata
+    plain = unicodedata.normalize("NFD", text.lower().replace("đ", "d")).encode("ascii", "ignore").decode()
+    return {w for w in re.findall(r"[a-z0-9]+", plain) if len(w) >= 2 and w not in {"hang", "cua", "cho", "the", "and", "va", "mot", "cac"}}
+
+
+def feature_screens(c: PageCopy, names: list[str]) -> list[dict]:
+    """Software without a real screenshot: each listed feature shows the product's own screen, titled by the feature,
+    the menu item it lives under lit, and that screen's records when the pack has one (else the overview's).
+    Never a stock photo standing in for an interface."""
+    from chromaswarm.developer.app_pages import preview_props
+    base = preview_props(c)
+    screens = screen_props(c, every=True)
+    out = []
+    for name in names:
+        words = _fold(name)
+        # the pack's screen sharing most words with the feature, else the menu item it names, else the overview
+        best = max(screens, key=lambda sc: len(words & sc["_words"]), default=None)
+        if best and words & best["_words"]:
+            out.append({k: v for k, v in best.items() if k != "_words"} | {"title": name})
+            continue
+        on = next((n for n, item in enumerate(base["nav"]) if words & _fold(item)), 0)
+        out.append({**base, "title": name, "on": on})
+    return out
+
+
+_ART_OF = re.compile(r'<Art (?:key=\{\w+\} )?label=\{(it|ITEMS\[(?:shown|active)\])\.name\} src=\{\1\.image\}[^>]*/>')
+
+
+def _with_feature_screens(render):
+    """Feature lists on a software page (work list, bento): the product's screens instead of stock photos."""
+    def wrapped(s: Section, c: PageCopy) -> str:
+        out = render(s, c)
+        if not (c.mark and c.product_ui and _ART_OF.search(out) and "const ITEMS = " in out):
+            return out
+        names = [i.name for i in (c.cards or c.items)[:6]]
+        screens = _js(feature_screens(c, names), "feature_screens")
+
+        def swap(m: re.Match) -> str:
+            ref = m.group(1)
+            idx = "i" if ref == "it" else ref[len("ITEMS["):-1]
+            key = " key={shown}" if idx == "shown" else ""  # the work list redraws the shown screen
+            return f"<ProductPreview{key} {{...FEATURES_SHOWN[{idx}]}} />"
+        out = _ART_OF.sub(swap, out)
+        at = out.index("\n", out.index("const ITEMS = ")) + 1
+        out = out[:at] + f"const FEATURES_SHOWN: React.ComponentProps<typeof ProductPreview>[] = {screens};\n" + out[at:]
+        if 'from "@/components/ProductPreview"' not in out:
+            first = out.index("import ")
+            out = out[:first] + 'import { ProductPreview } from "@/components/ProductPreview";\n' + out[first:]
+        return out
+    return wrapped
+
+
+_nx.BY_STRUCTURE["work-list"] = _with_feature_screens(_nx.BY_STRUCTURE["work-list"])
+_nx.BY_STRUCTURE["bento"] = _with_feature_screens(_nx.BY_STRUCTURE["bento"])
 _nx.BY_STRUCTURE["split-7-5"] = _with_lead(_nx.BY_STRUCTURE["split-7-5"])
 _nx.BY_ID["site-footer"] = _with_footer_word(_nx.BY_ID["site-footer"])
 _nx.BY_STRUCTURE["inline-metrics"] = _with_worded_figures(_nx.BY_STRUCTURE["inline-metrics"])
