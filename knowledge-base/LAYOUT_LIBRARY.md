@@ -1,4 +1,4 @@
-# Kho 40 kiểu bố cục (Creative)
+# Kho 41 kiểu bố cục (Creative)
 
 > File này được tạo từ `backend/chromaswarm/agents/layout_library.py` (một nguồn duy nhất). Sửa ở đó rồi chạy
 > `cd backend && uv run python -m chromaswarm.agents.layout_library > ../knowledge-base/LAYOUT_LIBRARY.md`.
@@ -14,7 +14,7 @@ Không gọi tên thì không áp dụng kiểu nào; hệ thống không tự c
 - **saas**: Linear-style, Bento Grid, AI Workspace, Dashboard Minimalism, Developer Console
 - **booking**: Full-screen Hero, Split Screen, Organic / Fluid, Storytelling Scroll, Card-based
 - **edtech**: Card-based, Notion-style, Bento Grid, Material Design, Split Screen
-- **portfolio**: Portfolio Showcase, Swiss Grid, Typography First, Grid Magazine, Asymmetric
+- **portfolio**: Portfolio Showcase, Studio Minimal, Swiss Grid, Typography First, Grid Magazine
 
 ## 1. SaaS Dashboard (`saas-dashboard`)
 
@@ -495,3 +495,20 @@ Tối, sang, đường chỉ mảnh màu thương hiệu.
 - Không dùng góc vuông sắc.
 - **Tránh:** Không uốn cong khung chữ dài.
 - **Điện thoại:** Giữ ảnh cong, mép phần cong nhẹ hơn.
+
+## 41. Studio Minimal (`studio-minimal`)
+
+Tối giản kiểu studio thiết kế: nhãn nhỏ bên trái, nội dung bên phải, một màu nhấn.
+
+- **Hợp với:** Agency, studio thiết kế, portfolio, tư vấn, phần mềm.
+- **Nền tảng:** `narrative`; mở đầu `hero-editorial`; thứ tự collection → feature-story → proof-strip → faq; collection dựng như work, bestsellers dựng như work.
+- Một kiểu chữ cho cả trang; tiêu đề lớn, chữ khít, không đậm quá.
+- Mỗi phần mở bằng một nhãn nhỏ màu xám ở cột trái, nội dung bắt đầu từ giữa trang.
+- Nền một màu, khoảng trắng rộng thay cho dải nền xen kẽ.
+- Màu nhấn chỉ đặt ở chỗ muốn khách bấm: khối lời mời cuối trang và nút chính.
+- Câu giới thiệu hai tông: ý chính đậm, phần giải thích xám.
+- Tác phẩm / sản phẩm là một danh sách tên lớn; rê chuột hay chạm vào tên nào thì ảnh lớn bên cạnh đổi theo.
+- Giao diện sản phẩm đặt trong khung thiết bị viền tối.
+- Chân trang kết bằng tên thương hiệu rất lớn chạy hết chiều ngang.
+- **Tránh:** Không thêm màu nhấn thứ hai, không đổ bóng, không khung lồng khung.
+- **Điện thoại:** Nhãn lên trên nội dung, số liệu xếp hai cột, tên ở chân trang vẫn hết chiều ngang.

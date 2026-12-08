@@ -1,4 +1,4 @@
-"""The layout library: 40 named styles, how they are recognised, planned and drawn."""
+"""The layout library: 41 named styles, how they are recognised, planned and drawn."""
 
 import asyncio
 import re
@@ -31,9 +31,9 @@ def state_for(style: str | None, page: str = "landing", **kw) -> PipelineState:
 
 
 def test_the_library_is_the_users_40_styles():
-    assert [s.no for s in STYLES.values()] == list(range(1, 41)) and len(STYLES) == 40
+    assert [s.no for s in STYLES.values()] == list(range(1, 42)) and len(STYLES) == 41
     assert set(CSS) == set(STYLES)  # every style known is a style that can be drawn
-    assert len({s.vi for s in STYLES.values()}) == 40 and len(set(CSS.values())) == 40
+    assert len({s.vi for s in STYLES.values()}) == 41 and len(set(CSS.values())) == 41
     assert all(i in STYLES for ids in SUGGESTED.values() for i in ids)
 
 
@@ -206,3 +206,64 @@ def test_files_from_the_chat_bar_beat_the_stock_photos_and_the_drawn_interface()
     copy = build_copy(p)
     assert copy.images == ["/media/a.png"] and copy.logo == "/media/b.svg" and not copy.product_ui
     assert copy.site["logo"] == "/media/b.svg"
+
+
+def test_studio_minimal_two_tone_lead_and_the_big_name_at_the_bottom():
+    """Style 41: the lead's first clause is the dark point, the footer ends on the brand name drawn by CSS
+    (no text node, so QA's type-size count and screen readers skip it); both only on Creative pages."""
+    from chromaswarm.developer.content import build_copy
+    from chromaswarm.developer.nextjs import render_section
+    from chromaswarm.agents.planner import Section
+    p = state_for("studio-minimal")
+    assert p.pillars.layout_style == "studio-minimal" and style_in_text("làm theo kiểu studio minimal") == "studio-minimal"
+    copy = build_copy(p)
+    copy.subhead = "Bánh nướng mỗi sáng tại bếp nhà, giao trong ngày cho khách quanh quận."
+    hero = render_section(Section(id="hero", name="Hero", structure="hero-editorial", content=""), copy).content
+    assert 'className="lead-key"' in hero and "t.search(/[,.;:]\\s/)" in hero
+    footer = render_section(Section(id="site-footer", name="Footer", structure="footer-columns", content=""), copy).content
+    assert 'className="footer-word" aria-hidden="true"' in footer and "data-word=" in footer
+    copy.mark = ""  # Clone and older pages: unchanged markup
+    assert "lead-key" not in render_section(Section(id="hero", name="Hero", structure="hero-editorial", content=""), copy).content
+    assert "footer-word" not in render_section(Section(id="site-footer", name="Footer", structure="footer-columns", content=""), copy).content
+    css = layout_css("studio-minimal")
+    assert ".footer-word { display: block; }" in css and ".s-band { background: var(--accent); color: var(--accent-fg); }" in css
+    assert "studio-minimal" not in layout_css("swiss-grid")
+
+
+def test_studio_minimal_lists_the_work_by_name_and_frames_the_interface():
+    from chromaswarm.agents.planner import Section
+    from chromaswarm.developer.content import build_copy
+    from chromaswarm.developer.nextjs import render_section
+    home = state_for("studio-minimal", page="home")
+    assert [s.structure for s in page_sections(home) if s.id == "bestsellers"] == ["work-list"]
+    land = state_for("studio-minimal")
+    assert [s.structure for s in page_sections(land) if s.id == "collection"] == ["work-list"]
+    assert "work-list" not in [s.structure for s in page_sections(state_for("swiss-grid", page="home"))]
+    copy = build_copy(home)
+    work = render_section(Section(id="bestsellers", name="Work", structure="work-list", content=""), copy).content
+    for part in ("onMouseEnter={() => setShown(i)}", "onFocus={() => setShown(i)}", "aria-pressed={i === shown}",
+                 "detail(ITEMS[shown].name)", "openOrder(ITEMS[shown].name)"):
+        assert part in work, part
+    # software without a screenshot shows its own interface in the editorial hero too, framed by the style
+    hero = render_section(Section(id="hero", name="Hero", structure="hero-editorial", content=""),
+                          copy.model_copy(update={"product_ui": True})).content
+    assert "<ProductPreview" in hero and "<Art" not in hero
+    assert ".s-hero-editorial .pp, .s-hero .pp { border: 12px solid var(--text-primary)" in layout_css("studio-minimal")
+
+
+def test_a_worded_figure_drops_the_row_one_size_and_labels_start_level():
+    from chromaswarm.developer.layouts import layout_css
+    from chromaswarm.developer.nextjs import BY_STRUCTURE
+    _metrics = BY_STRUCTURE["inline-metrics"]  # the Creative wrapper (creative_sections) over the shared template
+    from chromaswarm.agents.planner import Section
+    from chromaswarm.developer.content import build_copy
+    from chromaswarm.state_machine.pipeline_state import Domain, PipelineState
+    s = Section(id="facts", name="Facts", structure="metrics-row", content="", interactive=[])
+    base = build_copy(PipelineState(session_id="w", raw_prompt="phần mềm Sổ", domain=Domain.SAAS, selected_page="landing"))
+    words = base.model_copy(update={"mark": "initial", "facts": [("14 ngày", "dùng thử"), ("Trên điện thoại", "không cần máy tính")]})
+    numbers = base.model_copy(update={"facts": [("14 ngày", "dùng thử"), ("3 kênh", "bán hàng")]})
+    assert 'className="metrics is-words"' in _metrics(s, words) and 'className="metrics"' in _metrics(s, numbers)
+    assert 'className="metrics"' in _metrics(s, words.model_copy(update={"mark": ""}))  # Clone: the shared template as it was
+    css = layout_css("studio-minimal")
+    assert ".metrics.is-words .metric dt { font-size: var(--text-h2)" in css and "grid-template-rows: subgrid" in css
+    assert "justify-content: space-between" not in css.split(".metric dd::before")[0].split(".s-metrics .metrics")[-1]

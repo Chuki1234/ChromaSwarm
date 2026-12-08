@@ -1,4 +1,4 @@
-"""The layout library (Creative): 40 named layout styles the pipeline knows, recognises and can build.
+"""The layout library (Creative): 41 named layout styles the pipeline knows, recognises and can build.
 
 A style is a closed-set choice on top of the layout pillar (`pillars.layout_style`), never inferred from
 the product (decision 8): it comes from the user naming it (first message, B3 layout answer, B7 / B12
@@ -19,7 +19,7 @@ import re
 
 from pydantic import BaseModel
 
-from chromaswarm.agents.brief import NEGATION
+from chromaswarm.agents.brief import negates
 from chromaswarm.agents.consultant import Option, fold
 from chromaswarm.engines.presets import Layout, Surface
 from chromaswarm.state_machine.pipeline_state import Domain
@@ -225,6 +225,20 @@ _ALL = [
        names=("organic layout", "fluid layout", "organic fluid", "organic / fluid"), soft=("organic", "fluid", "uon luon", "duong cong"), fits="Spa, thực phẩm sạch, trẻ em, sức khỏe",
        rules=("Ảnh bo cong không đều như viên sỏi.", "Các phần nối nhau bằng mép cong.", "Không dùng góc vuông sắc."),
        avoid="Không uốn cong khung chữ dài.", mobile="Giữ ảnh cong, mép phần cong nhẹ hơn."),
+    _s(41, "studio-minimal", "Studio Minimal", "Tối giản kiểu studio thiết kế: nhãn nhỏ bên trái, nội dung bên phải, một màu nhấn", N,
+       hero="hero-editorial", effects=STILL, order=WORK_FIRST, swap={"collection": "work", "bestsellers": "work"},
+       names=("studio minimal", "toi gian kieu studio", "kieu studio thiet ke", "studio toi gian"),
+       fits="Agency, studio thiết kế, portfolio, tư vấn, phần mềm",
+       rules=("Một kiểu chữ cho cả trang; tiêu đề lớn, chữ khít, không đậm quá.",
+              "Mỗi phần mở bằng một nhãn nhỏ màu xám ở cột trái, nội dung bắt đầu từ giữa trang.",
+              "Nền một màu, khoảng trắng rộng thay cho dải nền xen kẽ.",
+              "Màu nhấn chỉ đặt ở chỗ muốn khách bấm: khối lời mời cuối trang và nút chính.",
+              "Câu giới thiệu hai tông: ý chính đậm, phần giải thích xám.",
+              "Tác phẩm / sản phẩm là một danh sách tên lớn; rê chuột hay chạm vào tên nào thì ảnh lớn bên cạnh đổi theo.",
+              "Giao diện sản phẩm đặt trong khung thiết bị viền tối.",
+              "Chân trang kết bằng tên thương hiệu rất lớn chạy hết chiều ngang."),
+       avoid="Không thêm màu nhấn thứ hai, không đổ bóng, không khung lồng khung.",
+       mobile="Nhãn lên trên nội dung, số liệu xếp hai cột, tên ở chân trang vẫn hết chiều ngang."),
 ]
 STYLES: dict[str, LayoutStyle] = {s.id: s for s in _ALL}
 
@@ -234,7 +248,7 @@ SUGGESTED: dict[Domain, tuple[str, ...]] = {
     Domain.SAAS: ("linear-style", "bento-grid", "ai-workspace", "dashboard-minimalism", "developer-console"),
     Domain.BOOKING: ("fullscreen-hero", "split-screen", "organic-fluid", "storytelling-scroll", "card-based"),
     Domain.EDTECH: ("card-based", "notion-style", "bento-grid", "material-design", "split-screen"),
-    Domain.PORTFOLIO: ("portfolio-showcase", "swiss-grid", "typography-first", "grid-magazine", "asymmetric"),
+    Domain.PORTFOLIO: ("portfolio-showcase", "studio-minimal", "swiss-grid", "typography-first", "grid-magazine"),
 }
 DEFAULT_SUGGESTED = ("bento-grid", "swiss-grid", "split-screen", "editorial", "card-based")
 
@@ -267,7 +281,8 @@ def named_styles(text: str, answering: bool = False) -> list[str]:
             if not ok:
                 continue
             taken.append(m.span())
-            if not NEGATION.search(before):
+            # the user's own letters when they line up with the folded text ("đừng" is a no, "dùng" is not)
+            if not negates(text[:m.start()] if len(text or "") == len(t) else before):
                 found.append((m.start(), s.id))
     return list(dict.fromkeys(i for _, i in sorted(found)))
 
@@ -366,7 +381,7 @@ def catalogue() -> str:
 
 
 def render_kb() -> str:
-    lines = ["# Kho 40 kiểu bố cục (Creative)", "",
+    lines = [f"# Kho {len(_ALL)} kiểu bố cục (Creative)", "",
              "> File này được tạo từ `backend/chromaswarm/agents/layout_library.py` (một nguồn duy nhất). Sửa ở đó rồi chạy",
              "> `cd backend && uv run python -m chromaswarm.agents.layout_library > ../knowledge-base/LAYOUT_LIBRARY.md`.",
              "> Mỗi kiểu là quy luật bố cục chung, dựng bằng token và thành phần của ChromaSwarm; không sao chép giao diện",

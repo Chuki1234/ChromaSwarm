@@ -45,6 +45,15 @@ CASES: list[tuple[str, str, dict]] = [
     ("anh-lon", "web giới thiệu homestay Đà Lạt, ảnh lớn tràn màn hình, thoáng, ấm cúng",
      {"layout": "visual-first", "margins": "airy", "theme": "warm-organic"}),
     ("chua-co-anh", "shop hoa tươi, mình chưa có ảnh sản phẩm, phong cách dễ thương", {"assets_said": True, "theme": "warm-organic"}),
+    ("du-y-loi-thuong", "Mình mở xưởng rang cà phê tên Nhà Dốc ở Đà Lạt. Cần landing page để khách đặt cà phê online. Phong cách ấm áp, "
+                        "mộc mạc. Nền sáng màu kem, màu nâu #7a4a24. Bố cục cho thấy nhiều sản phẩm, khoảng cách vừa phải không quá chật. "
+                        "Khách là dân văn phòng 24-40 tuổi hay xem bằng điện thoại. Nút chính là Đặt cà phê. Chưa có ảnh, dùng ảnh mẫu.",
+     {"page": "landing", "theme": "warm-organic", "layout": "catalog", "mode": "*", "accent": "#7a4a24", "margins": "balanced",
+      "audience": "*", "primary_cta": "Đặt cà phê", "assets_said": True}),
+    ("du-y-khong-dau", "lam web ban ca phe hat cho xuong Nha Doc o da lat, landing page, phong cach am cung moc mac, nen trang kem mau nau, "
+                       "bo cuc nhieu san pham, thoang vua, khach dan van phong 25-40t dung dien thoai, nut Dat ca phe, chua co anh",
+     {"page": "landing", "theme": "warm-organic", "layout": "catalog", "mode": "*", "margins": "balanced", "audience": "*",
+      "primary_cta": "Dat ca phe", "assets_said": True}),
     ("lap-lung", "web bán laptop, có thể sang trọng hoặc hiện đại đều được", {}),
     ("loi-chinh-ta", "trang web bán máy tình, phong cach hien dai, nen sang", {"theme": "precision-tech", "mode": "light"}),
     ("ten-thuong-hieu-mau", "web bán cà phê thương hiệu Nâu Coffee, phong cách ấm áp", {"theme": "warm-organic"}),
