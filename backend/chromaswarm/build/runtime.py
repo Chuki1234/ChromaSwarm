@@ -128,7 +128,7 @@ class _Session:
     match: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     shot_pages: dict[int, Page] = field(default_factory=dict)  # clean tabs for the section eye, by width
     checker: Browser | None = None  # hidden browser for checks; closed when the checks of a step pass
-    fluid: bool = False  # the window's tab follows the window size (handover) instead of the fixed build size
+    fluid: bool = False  # Chroma's own visible window: no fixed viewport, it follows the window (like a user tab)
     page_bg: str | None = None
 
 
@@ -307,13 +307,10 @@ export async function GET() {
         if s.page is None or s.page.is_closed():
             await self._open_window(s, session, url)
         else:
-            if tabs.in_tab(s.page):
+            if self._follows_window(s):
                 await s.page.bring_to_front()
             with contextlib.suppress(PlaywrightError):  # the dev server may be reloading the page: the goto below replaces it
                 await s.page.evaluate("() => document.querySelector('chromaswarm-handover')?.remove()")
-            if s.fluid:  # the handover tab follows the window; measurements need the fixed desktop size again
-                await s.page.set_viewport_size(frame.viewport())
-                s.fluid = False
             await self._goto(s.page, url)
             assert s.overlay
             await s.overlay.resume()  # a new build after B12: the swarm comes back
@@ -360,15 +357,17 @@ export async function GET() {
         await s.workspace.install(Step.B9_DEVELOP)  # restarting the server the build step started
         s.base_url = await s.server.start(Step.B9_DEVELOP, port=target.port)
         new_url = s.base_url.rstrip("/") + (s.route if s.route != "/" else "")
-        await self._open_window(s, session, new_url, fluid=True)  # the user's window: no build tab first
+        await self._open_window(s, session, new_url)  # the user's window: no build tab first
         await self.handover(session, options)
         return new_url
 
-    async def _open_window(self, s: _Session, session: str, url: str, fluid: bool = False) -> None:
+    async def _open_window(self, s: _Session, session: str, url: str) -> None:
         """The one page the user sees: a new tab in their own browser; a window of Chroma's own when that browser
-        cannot be reached; headless when CHROMASWARM_HEADED=0. A tab keeps the browser's size. Chroma's own page
-        is built at the run's frame (Design and QA measure at that size); `fluid`: sized by the window itself
-        (handover), so resizing it is real responsive."""
+        cannot be reached; headless when CHROMASWARM_HEADED=0. Whatever the user sees follows its window: a tab
+        keeps the browser's size and Chroma's own window has no fixed viewport either, so maximising or resizing
+        it is real responsive (Creative and Clone alike). Measurements, photos and the other breakpoints then
+        come from hidden pages at the run's frame (`_reading`, the QA bench). Only a headless page is built at
+        the frame itself."""
         if s.pw is None:
             s.pw = await async_playwright().start()
         page = await tabs.user_browser.open_tab() if self.headed else None
@@ -377,14 +376,14 @@ export async function GET() {
             if self.headed and tabs.enabled():
                 s.browser_note = tabs.user_browser.note()
             if s.browser is None or not s.browser.is_connected():
-                # A visible window sized to the page (the viewport + the browser frame), at the top-left of the screen
+                # A visible window that opens at the frame (the viewport + the browser frame), at the top-left of the screen
                 s.browser = await s.pw.chromium.launch(
                     headless=not self.headed,
                     args=[f"--window-size={frame.width()},{frame.height() + 100}", "--window-position=0,0"] if self.headed else [])
-            page = await (s.browser.new_page(no_viewport=True) if fluid
+            page = await (s.browser.new_page(no_viewport=True) if self.headed
                           else s.browser.new_page(viewport=frame.viewport()))
         s.page, s.url = page, url
-        s.fluid = fluid and not in_tab
+        s.fluid = self.headed and not in_tab
         await self._listen(s, session, page, in_tab)
         await self._goto(page, url)
         s.overlay = await SwarmOverlay.attach(page, instant=not self.headed, speed=self.speed)
@@ -431,8 +430,14 @@ export async function GET() {
         """The user may close Chroma's tab at any time: open it again before working in it."""
         s = self._s(session)
         if s.page and s.url and s.page.is_closed():
-            await self._open_window(s, session, s.url, fluid=s.handed_over)
+            await self._open_window(s, session, s.url)
         return s
+
+    @staticmethod
+    def _follows_window(s: _Session) -> bool:
+        """The page the user watches takes its size from their window (a tab of their browser, or Chroma's own
+        window without a fixed viewport): it is never resized, and numbers come from hidden pages at the frame."""
+        return bool(s.page) and (tabs.in_tab(s.page) or s.fluid)
 
     def browser_note(self, session: str) -> str:
         s = self._s(session)
@@ -729,8 +734,9 @@ export async function GET() {
     async def _reading(self, s: _Session) -> AsyncIterator[_Session]:
         """The session as measurements and photographs read it. A tab of the user's browser may be resized at
         any time (and has its scroll bar, extensions, their sign-in), so in that case they come from a hidden
-        page at the run's frame, like the reference's reading: both are then measured alike."""
-        if not (s.page and s.url and tabs.in_tab(s.page)):
+        page at the run's frame, like the reference's reading: both are then measured alike. Chroma's own window
+        follows its size too (`_follows_window`) and is read the same way."""
+        if not (s.url and self._follows_window(s)):
             yield s
             return
         page = await (await self._checker(s)).new_page(viewport=frame.viewport())
@@ -1025,7 +1031,7 @@ export async function GET() {
         await self._sections_drawn(s)
         s.console_errors.clear()
         bench = None
-        if tabs.in_tab(s.page):  # the other widths are tested out of sight: the user's tab keeps its size
+        if self._follows_window(s):  # the other widths are tested out of sight: the user's window keeps its size
             bench = await (await self._checker(s)).new_page(viewport=frame.viewport())
         try:
             if bench:
@@ -1200,6 +1206,8 @@ export async function GET() {
         # numbers and photos come from hidden pages (`_reading`); the tabs are where the Master is watched.
         ctx = None
         ref = await tabs.user_browser.open_tab() if tabs.in_tab(s.page) else None
+        if ref is None and s.fluid and s.browser:  # Chroma's own window: the reference beside it, sized by its window
+            ref = await s.browser.new_page(no_viewport=True)
         shown = ref is not None
         if ref is None:
             ctx = await (s.browser or await self._checker(s)).new_context(viewport=frame.viewport())
@@ -1297,7 +1305,11 @@ export async function GET() {
                 await ctx.close()
             else:
                 await ref_read.close()
-                await tabs.user_browser.close_tab(ref)
+                if tabs.in_tab(ref):
+                    await tabs.user_browser.close_tab(ref)
+                else:  # the reference page beside Chroma's own window
+                    with contextlib.suppress(Exception):
+                        await ref.close()
 
     # -------------------------------------------------------------- B12
     async def handover(self, session: str, options: list[dict]) -> None:
@@ -1308,14 +1320,6 @@ export async function GET() {
         await s.overlay.clear()
         await s.overlay.handover()
         await self.release_checks(session)  # every check is done: no hidden tab outlives the handover
-        if self.headed and s.browser and not s.fluid and not tabs.in_tab(s.page):  # a tab already follows the window
-            # The build tab has a fixed 1440×900 viewport: replace it with ONE tab sized by the window itself.
-            build_page = s.page
-            await self._open_window(s, session, build_page.url, fluid=True)
-            with contextlib.suppress(Exception):
-                await s.page.wait_for_load_state("networkidle", timeout=15000)
-            await s.overlay.handover()
-            await build_page.close()
         await s.page.evaluate(HANDOVER_BAR_JS, options)
         await s.page.bring_to_front()
         s.handed_over = True

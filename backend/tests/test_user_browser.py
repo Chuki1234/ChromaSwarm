@@ -284,3 +284,37 @@ def test_the_build_page_is_a_tab_reopened_if_closed_and_handed_back(monkeypatch,
             assert page.is_closed()
 
     asyncio.run(run())
+
+
+def test_chromas_own_window_follows_its_size_like_a_tab(monkeypatch, site, tmp_path):
+    """When the user's browser cannot be reached, Chroma's own window has no fixed viewport either: maximising or
+    resizing it reflows the page (no blank band beside a 1440px page). Nothing resizes it; the other widths and
+    every number come from hidden pages at the frame, as with a tab."""
+    async def run():
+        monkeypatch.setenv("CHROMASWARM_BROWSER", "window")
+        runtime = LocalBuildRuntime(tmp_path, headed=True, speed=40, motion=False)
+        s = runtime._s("s1")
+        s.pw = await async_playwright().start()
+        # stands for the visible window Chroma launches (headless here), its window a size of its own
+        s.browser = await s.pw.chromium.launch(headless=True, args=["--window-size=900,640"])
+        await runtime._open_window(s, "s1", site)
+        s.url = site
+        try:
+            assert not tabs.in_tab(s.page) and s.page.viewport_size is None and runtime._follows_window(s)
+            own = tuple(await s.page.evaluate("[innerWidth, innerHeight]"))
+            assert own[0] != frame.width()  # the window's width, not the frame's
+            sizes: list = []
+            await s.page.expose_function("__resized", lambda w: sizes.append(w))
+            await s.page.add_init_script("addEventListener('resize', () => window.__resized([innerWidth, innerHeight]))")
+            result = await runtime.master_qa("s1", SimpleNamespace(typography=None))
+            assert [t.test for t in result.tests] == [1, 2, 3, 4]
+            assert all(tuple(x) == own for x in sizes), sizes  # the breakpoints were tested out of sight
+            assert s.page.viewport_size is None and tuple(await s.page.evaluate("[innerWidth, innerHeight]")) == own
+            async with runtime._reading(s) as view:
+                assert view.page is not s.page and view.page.viewport_size == frame.viewport()
+            await runtime.handover("s1", [{"label": "Xong", "value": {"choice": "done"}}])
+            assert s.page.viewport_size is None  # the same window is handed over: nothing to swap
+        finally:
+            await runtime.close("s1")
+
+    asyncio.run(run())
