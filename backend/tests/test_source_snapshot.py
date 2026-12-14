@@ -23,7 +23,7 @@ from chromaswarm.build import runtime as runtime_module
 from chromaswarm.build.runtime import LocalBuildRuntime
 from chromaswarm.clone import components as cmp
 from chromaswarm.qa.master import QaFailure, QaReport, QaTest
-from chromaswarm.clone.source import asset_name, capture_linked, capture_source, linked_targets, local_url, root_path, script_prefixes, record_source_responses, rewrite_scene_asset
+from chromaswarm.clone.source import asset_name, capture_linked, capture_source, linked_targets, local_url, root_path, script_prefixes, record_source_responses, rewrite_scene_asset, rewrite_next_flight
 from chromaswarm.developer.source_assets import ASSET_ROUTE
 
 SITE = {
@@ -84,6 +84,41 @@ def test_a_saved_name_reads_the_same_on_disk_and_in_the_pages_address():
     for url, name in zip(urls, names):
         assert "%" not in name and unquote(local_url(name)) == local_url(name), url
         assert name.endswith(Path(url.split("?")[0]).suffix), url
+
+
+def test_flight_relocation_preserves_text_byte_framing_across_script_chunks():
+    import re
+    text = "const p='/_next/chunk.js';const template=`/_next/image?url=${name}`;\nconst label='Tiếng Việt </script>';"
+    stream = ':HL["/_next/style.css","style"]\n1:T'+format(len(text.encode()),'x')+','+text+'2:I[42,["/_next/entry.js"]]\n'
+    def push(s):
+        return '<script>self.__next_f.push('+json.dumps([1,s]).replace('<','\\u003c')+')</script>'
+    html = push(stream[:22])+push(stream[22:])
+    result = rewrite_next_flight(html, {'/_next/':'/reference/assets/host/_next/'})
+    decoded = ''.join(json.loads(m[1])[1] for m in re.finditer(r'self\.__next_f\.push\((\[.*?\])\)</script>',result,re.S))
+    assert decoded.startswith(':HL["/reference/assets/host/_next/style.css","style"]\n')
+    data = decoded.encode();m = re.search(rb'1:T([0-9a-f]+),', data)
+    end = m.end()+int(m[1],16)
+    assert data[m.end():end].decode()==text.replace('/_next/','/reference/assets/host/_next/')
+    assert data[end:].decode()=='2:I[42,["/reference/assets/host/_next/entry.js"]]\n'
+    assert result.count('</script>') == 2 and '\\u003c/script>' in result
+
+
+def test_flight_binary_chunks_remain_opaque_and_in_order_during_relocation():
+    import base64,re
+    binary=b'\x00\xff"/_next/opaque.bin"\n\x00'
+    text="const u=`/_next/entry.js`; Tiếng Việt"
+    pieces=[[1,'1:A'+format(len(binary),'x')+','],[3,base64.b64encode(binary).decode()],
+            [1,'2:T'+format(len(text.encode()),'x')+','+text+'3:I[42,["/_next/chunk.js"]]\n']]
+    original=''.join('<script>self.__next_f.push('+json.dumps(p)+')</script>'for p in pieces)
+    saved=rewrite_next_flight(original,{'/_next/':'/reference/assets/host/_next/'})
+    rows=[json.loads(m[1])for m in re.finditer(r'self\.__next_f\.push\((\[.*?\])\)</script>',saved,re.S)]
+    data=b''.join(r[1].encode()if r[0]==1 else base64.b64decode(r[1])for r in rows)
+    first=b'1:A'+format(len(binary),'x').encode()+b','+binary
+    assert data.startswith(first)
+    length=re.match(rb'2:T([0-9a-f]+),',data[len(first):]);start=len(first)+length.end()
+    expected=text.replace('/_next/','/reference/assets/host/_next/').encode()
+    assert data[start:start+int(length[1],16)]==expected
+    assert data[start+len(expected):]==b'3:I[42,["/reference/assets/host/_next/chunk.js"]]\n'
 
 
 def test_the_saved_app_runs_again_and_its_sections_stay_marked(tmp_path):
@@ -201,11 +236,11 @@ def test_browser_negotiated_image_bytes_are_kept_and_api_payloads_are_excluded(t
     from http.server import BaseHTTPRequestHandler
     original = cv2.imencode('.png', np.full((16,16,3), (10,30,180), np.uint8))[1].tobytes()
     fallback = cv2.imencode('.png', np.full((16,16,3), (180,30,10), np.uint8))[1].tobytes()
-    html = b'<img src="/negotiated"><script>fetch("/api/data")</script>'
+    html = b'<img src="/negotiated"><script>fetch("/api/data");fetch("/decoder.js")</script>'
     class Site(BaseHTTPRequestHandler):
         def log_message(self,*_): pass
         def do_GET(self):
-            body, mime = (html,'text/html') if self.path=='/' else (b'{"private":"not-an-asset"}','application/json') if self.path=='/api/data' else (original if 'image/' in self.headers.get('Accept','') else fallback,'image/png')
+            body, mime = (html,'text/html') if self.path=='/' else (b'{"private":"not-an-asset"}','application/json') if self.path=='/api/data' else (b'const decoder="public-worker-code"','text/javascript') if self.path=='/decoder.js' else (original if 'image/' in self.headers.get('Accept','') else fallback,'image/png')
             self.send_response(200);self.send_header('Content-Type',mime);self.end_headers();self.wfile.write(body)
     server=ThreadingHTTPServer(('127.0.0.1',0),Site)
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -223,6 +258,51 @@ def test_browser_negotiated_image_bytes_are_kept_and_api_payloads_are_excluded(t
     image=next(r for r in manifest['resources'] if r['url'].endswith('/negotiated'))
     assert (out/image['file']).read_bytes()==original
     assert not any('/api/data' in r['url'] for r in manifest['resources'])
+    assert manifest['backend_reads'] == ['/api/data']  # metadata only; no private response data exported
+    decoder=next(r for r in manifest['resources'] if r['url'].endswith('/decoder.js'))
+    assert (out/decoder['file']).read_bytes()==b'const decoder="public-worker-code"'
+
+
+def test_frontend_backend_and_prefetch_warnings_do_not_hide_broken_scene_or_runtime(tmp_path):
+    site=tmp_path/'site';site.mkdir()
+    (site/'index.html').write_text('''<h1>Frontend fixture</h1><script>
+      fetch('/api/slots');fetch('/work?_rsc=public',{headers:{'Next-Router-Prefetch':'1'}});
+      fetch('/draco/decoder.js');setTimeout(()=>{throw Error('scene failed to initialize')},100);
+    </script>''')
+    server,url=serve(site)
+    async def run():
+        async with async_playwright() as pw:
+            b=await pw.chromium.launch();page=await b.new_page()
+            runtime=LocalBuildRuntime(tmp_path/'workspace',headed=False);s=runtime._s('frontend')
+            s.source_snapshot=True;s.source_backend_reads={'/api/slots'};s.source_url=url
+            runtime._listen_errors(s,page,s.console_errors)
+            await page.goto(url,wait_until='networkidle');await page.wait_for_timeout(200)
+            result=list(s.console_errors),list(s.network_warnings)
+            await b.close();return result
+    try:errors,warnings=asyncio.run(run())
+    finally:server.shutdown()
+    assert {w['kind']for w in warnings} == {'source-backend-read','prefetch'}
+    assert any('/draco/decoder.js'in e for e in errors)
+    assert any('scene failed to initialize'in e for e in errors)
+    assert not any('/api/slots'in e or '/work?'in e for e in errors)
+
+
+def test_frontend_dependency_never_makes_a_write_request_nonblocking(tmp_path):
+    site=tmp_path/'site';site.mkdir()
+    (site/'index.html').write_text('''<script>fetch('/api/slots',{method:'POST'});</script>''')
+    server,url=serve(site)
+    async def run():
+        async with async_playwright() as pw:
+            b=await pw.chromium.launch();page=await b.new_page()
+            runtime=LocalBuildRuntime(tmp_path/'workspace',headed=False);s=runtime._s('frontend')
+            s.source_snapshot=True;s.source_backend_reads={'/api/slots'};s.source_url=url
+            runtime._listen_errors(s,page,s.console_errors)
+            await page.goto(url,wait_until='networkidle')
+            result=list(s.console_errors),list(s.network_warnings)
+            await b.close();return result
+    try:errors,warnings=asyncio.run(run())
+    finally:server.shutdown()
+    assert not warnings and any('/api/slots'in e for e in errors)
 
 
 def test_hydrated_scene_is_restarted_from_its_ssr_bootstrap_not_a_live_canvas(tmp_path):
@@ -239,6 +319,67 @@ def test_hydrated_scene_is_restarted_from_its_ssr_bootstrap_not_a_live_canvas(tm
     finally:server.shutdown()
     assert json.loads((out/'SOURCE_MANIFEST.json').read_text())['entry_mode']=='ssr-bootstrap'
     assert '<canvas' not in (out/'index.html').read_text()
+
+
+def test_ssr_placeholder_canvas_does_not_force_hydrated_scene_snapshot(tmp_path, monkeypatch):
+    site=tmp_path/'site';site.mkdir()
+    (site/'index.html').write_text('<h1>Scene</h1><canvas id="placeholder"></canvas><script src="/scene.js"></script><script data-cf-beacon>{}</script>')
+    (site/'scene.js').write_text('const c=document.createElement("canvas");c.id="live-scene";document.body.append(c);document.querySelector("h1").style.transform="translateY(42px)"')
+    server,url=serve(site);out=tmp_path/'saved'
+    async def run():
+        async with async_playwright() as pw:
+            b=await pw.chromium.launch();page=await b.new_page();record_source_responses(page)
+            await page.goto(url,wait_until='networkidle')
+            get = page.context.request.get
+            async def no_document_refetch(address, **kwargs):
+                if address == url:
+                    raise AssertionError('Use captured browser response; a refetch may be blocked or select another experience')
+                return await get(address, **kwargs)
+            monkeypatch.setattr(page.context.request, 'get', no_document_refetch)
+            await capture_source(page,out,{})
+            await b.close()
+    try:asyncio.run(run())
+    finally:server.shutdown()
+    html=(out/'index.html').read_text()
+    assert json.loads((out/'SOURCE_MANIFEST.json').read_text())['entry_mode']=='ssr-bootstrap'
+    assert 'id="placeholder"' in html and 'id="live-scene"' not in html
+    assert 'translateY(42px)' not in html
+    assert 'data-cf-beacon' not in html
+
+
+def test_framework_ssr_without_canvas_does_not_boot_from_already_mutated_dom(tmp_path):
+    site=tmp_path/'site';site.mkdir()
+    (site/'index.html').write_text('<h1>Motion page</h1><script id="__NEXT_DATA__" type="application/json">{}</script><script src="/hydrate.js"></script>')
+    (site/'hydrate.js').write_text('const h=document.querySelector("h1");h.style.transform="translateX(40px)";h.dataset.hydrated="yes"')
+    server,url=serve(site);out=tmp_path/'saved'
+    async def run():
+        async with async_playwright()as pw:
+            b=await pw.chromium.launch();p=await b.new_page();record_source_responses(p)
+            await p.goto(url,wait_until='networkidle');result=await capture_source(p,out,{})
+            await b.close();return result
+    try:result=asyncio.run(run())
+    finally:server.shutdown()
+    assert result['entry_mode']=='ssr-bootstrap'
+    assert 'data-hydrated'not in (out/'index.html').read_text()
+
+
+def test_interaction_asset_discovery_keeps_audio_and_never_patches_generated_app(tmp_path):
+    site=tmp_path/'site';site.mkdir();(site/'index.html').write_text('<h1>Sound UI</h1><button id="play" onclick="fetch(\'/interaction.wav\');fetch(\'/private.json\')">Play</button>')
+    (site/'interaction.wav').write_bytes(b'RIFF-public-frontend-audio')
+    (site/'private.json').write_text('{"token":"never-export-this"}')
+    server,url=serve(site);out=tmp_path/'source'
+    from chromaswarm.clone.source import merge_runtime_assets
+    async def run():
+        async with async_playwright()as pw:
+            b=await pw.chromium.launch();p=await b.new_page();record_source_responses(p)
+            await p.goto(url,wait_until='networkidle');await capture_source(p,out,{})
+            await p.locator('#play').click();await p.wait_for_load_state('networkidle')
+            result=await merge_runtime_assets(p,out);await b.close();return result
+    try:result=asyncio.run(run())
+    finally:server.shutdown()
+    assert result['added']==1 and (out/'root/interaction.wav').read_bytes()==b'RIFF-public-frontend-audio'
+    assert not any('private.json'in r['url']for r in json.loads((out/'SOURCE_MANIFEST.json').read_text())['resources'])
+    assert not (tmp_path/'app').exists()
 
 
 def finding(rule, detail, width=None, selector="a", heal="a { color: red }"):

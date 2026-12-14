@@ -127,6 +127,7 @@ class CloneSource(BaseModel):
     url: str
     owned: bool = False  # deprecated input, retained for checkpoint compatibility; never gates copying
     source_snapshot: dict | None = None  # captured DOM/CSS/asset bundle metadata under artifacts/source
+    experience: dict = Field(default_factory=dict)  # consistency evidence, no source cookies/credentials
     viewport: list[int] | None = None  # the user's own browser view [w, h] the run is laid out at (frame.py)
     analysed: bool = False
     inspection_checked: bool = False  # Master visits the reference, section by section, before motion/sketch
@@ -158,6 +159,9 @@ class CloneSource(BaseModel):
     motion_checked: bool = False
     motion_report: dict | None = None
     visual_motion: dict | None = None  # B11: foreground geometry + synchronized frames, not inferred from DOM boxes
+    native_experience: dict | None = None  # compact B11 native scroll/control summary; full evidence stays in artifacts
+    native_audit_runs: int = 0
+    runtime_asset_rounds: int = 0  # bounded source-asset discovery -> B8/B9/B10 rebuilds, never preview patches
     # The user's own page only (clone/scene3d.py): canvases captured at B2 to be rebuilt as they are —
     # {"id": "<section>-3d-<n>", "kind": "three" | "spline" | "video", "files": [...], ...}. Dropped when the
     # ownership is declined at B3, like `content`.

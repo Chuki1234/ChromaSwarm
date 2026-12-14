@@ -383,6 +383,12 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         return {"pipeline": p, "notice": notice}
 
     # ---------------------------------------------------------------- B2
+    def reference_failure(p: PipelineState, exc: Exception, stage: str) -> None:
+        from chromaswarm.clone.reference_page import ReferenceReadError
+        if isinstance(exc, ReferenceReadError):
+            p.clone.experience = {**p.clone.experience, 'status':'unverified',
+                                  'failed_stage':stage, 'error':str(exc)[:240]}
+
     async def b2(state: GraphState) -> dict:
         p = _copy(state)
         if p.mode is BuildMode.CLONE:
@@ -415,12 +421,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 a = await analyse_reference(p.clone.url, snapshot_dir=deps.artifacts_root / p.session_id / "artifacts" / "source")
         except Exception as e:
             log.warning("clone analysis failed for %s: %s", p.clone.url, e)
+            source_url = p.clone.url
             p.reset_clone_source()
-            return {"pipeline": p, "notice": f"Không mở được trang {p.clone.url if p.clone else ''}: {str(e)[:120]}. Bạn kiểm tra link rồi gửi lại nhé."}
+            from chromaswarm.clone.reference_page import ReferenceReadError
+            notice = (f"Chưa đọc được trang {source_url} nhất quán: {str(e)[:240]}"
+                      if isinstance(e, ReferenceReadError) else f"Không mở được trang {source_url}: {str(e)[:160]}.")
+            return {"pipeline": p, "notice": notice}
         p.clone = p.clone.model_copy(update={
             "analysed": True, "title": a.title, "sections": [sec.model_dump() for sec in a.sections],
             "pillars": a.pillars, "heading_font": a.heading_font, "body_font": a.body_font,
-            "content": a.content, "notes": a.notes, "source_snapshot": a.source_snapshot,
+            "content": a.content, "notes": a.notes, "source_snapshot": a.source_snapshot, "experience": a.experience,
             "content_width": a.content_width, "fonts": a.fonts, "lang": a.lang, "media_share": a.media_share,
             "boxes": a.boxes, "components": a.components,
             "style": a.dna.model_dump(mode="json") if a.dna else None, "backgrounds": a.backgrounds, "media": a.media})
@@ -472,7 +482,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         inspect = deps.reference_inspector or inspect_reference
         out = deps.artifacts_root / p.session_id / "artifacts" / "inspection"
         try:
-            report = await inspect(p.clone.url, p.clone.boxes, out)
+            kwargs = {'experience': p.clone.experience.get('selected')} if deps.reference_inspector is None else {}
+            report = await inspect(p.clone.url, p.clone.boxes, out, **kwargs)
             # Full facts/crops are read on demand; checkpoints and chat history keep a compact summary.
             p.clone.inspection = {k:v for k,v in report.items() if k != "sections"}
             p.clone.inspection["sections"] = [{k:v for k,v in s.items() if k != "components"} for s in report["sections"]]
@@ -480,6 +491,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             notice = f"Master đã dò {report['visited']}/{report['total']} component trong {len(report['sections'])} section."
         except Exception as e:
             log.exception("reference inspection failed")
+            reference_failure(p, e, 'master')
             p.clone.inspection = {"status":"error", "error":str(e)[:180], "total":0,"visited":0,"sections":[]}
             notice = "Master chưa dò được trang gốc; lượt đọc chưa hoàn tất: " + str(e)[:100]
         p.clone.inspection_checked = True
@@ -497,9 +509,11 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         """B2 · effect check: does the reference move, where and how (timed), per section."""
         check = deps.motion_check or inspect_motion
         try:
-            report = await check(p.clone.url, p.clone.boxes)
+            kwargs = {'experience': p.clone.experience.get('selected')} if deps.motion_check is None else {}
+            report = await check(p.clone.url, p.clone.boxes, **kwargs)
         except Exception as e:  # never blocks the clone: the page is rebuilt without effects
             log.warning("motion check failed for %s: %s", p.clone.url, e)
+            reference_failure(p, e, 'motion')
             p.clone.motion_checked = True
             p.clone.motion_report = {"has_motion": False, "items": [], "error": str(e)[:160]}
             p.advance()
@@ -520,9 +534,11 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             # The user's own page: its canvases captured as they are (Three.js scene, Spline, or a video loop).
             try:
                 out = deps.artifacts_root / p.session_id / "artifacts" / "scene3d"
-                p.clone.scenes = await capture(p.clone.url, [m.model_dump() for m in report.models], out)
+                kwargs = {'experience': p.clone.experience.get('selected')} if deps.scene_capture is None else {}
+                p.clone.scenes = await capture(p.clone.url, [m.model_dump() for m in report.models], out, **kwargs)
             except Exception as e:  # never blocks the clone: the canvases get labelled frames instead
                 log.warning("scene capture failed for %s: %s", p.clone.url, e)
+                reference_failure(p, e, 'scene_capture')
                 p.clone.scenes = []
         if sketch_check():
             p.clone.sketched = False  # next pass: the sketch (draw what was read, check it, measure the gaps)
@@ -561,9 +577,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         if deps.clone_reader is not None:
             return None
 
-        async def real(url, boxes, comps, out):  # the vision model names what the reader could not measure
+        async def real(url, boxes, comps, out, **kwargs):  # the vision model names what the reader could not measure
             from chromaswarm.qa.critic import vision_chat
-            return await check_reading(url, boxes, comps, out, vision=vision_chat())
+            return await check_reading(url, boxes, comps, out, vision=vision_chat(), **kwargs)
         return real
 
     async def b2_sketch(p: PipelineState) -> dict:
@@ -572,7 +588,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         notice = ""
         try:
             out = deps.artifacts_root / p.session_id / "artifacts" / "sketch"
-            res = await check(p.clone.url, p.clone.boxes, p.clone.components, out)
+            kwargs = {'experience': p.clone.experience.get('selected')} if deps.sketch_check is None else {}
+            res = await check(p.clone.url, p.clone.boxes, p.clone.components, out, **kwargs)
             p.clone.components = res.pop("components")
             p.clone.boxes = res.pop("boxes", p.clone.boxes)
             names = {s["id"]: s.get("name", s["id"]) for s in p.clone.sections}
@@ -596,6 +613,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                       + ". Xem ảnh chụp và sketch riêng của từng section ở dưới.")
         except Exception as e:  # never blocks the clone
             log.warning("sketch failed for %s: %s", p.clone.url, e)
+            reference_failure(p, e, 'sketch')
             p.clone.sketch = {"error": str(e)[:160]}
             notice = f"Sketch không chạy được ({str(e)[:100]}); dựng theo phần đã đọc."
         p.clone.sketched = True
@@ -1234,6 +1252,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": f"Ghép trang chưa đạt: {'; '.join(problems)}"}
         p.open_findings = [f"{f.section}: {f.detail}" for f in report.open]
         p.integrated = True
+        if p.clone:
+            p.clone.native_experience = None  # B10 produced a new build; native evidence must be measured again
         composed = ""
         if deps.compose and styling(p) and not p.style_rounds:  # once per build: the art director composes this page
             patch = await asyncio.to_thread(deps.stylist.compose, await style_context(p), p.sections_planned)
@@ -1253,6 +1273,30 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         acceptance against the reference (its own pass)."""
         p = _copy(state)
         _, spec, sections = build_context(p)
+        if p.mode is BuildMode.CLONE and p.clone and p.clone.native_experience is None and (native := getattr(deps.build,'native_experience',None)):
+            from chromaswarm.clone.experience_audit import render_report as render_experience
+            try:
+                report = await native(p.session_id,p.clone.url,boxes=list(p.clone.boxes.values()),
+                                      round_number=p.clone.native_audit_runs)
+            except Exception as exc:
+                log.exception('Native experience audit failed')
+                report = {'status':'unverified','failures':[],'unverified':[{'reason':str(exc)[:400]}]}
+            p.clone.native_audit_runs += 1
+            p.clone.native_experience = {k:report[k]for k in ('status','asset_discovery','artifact')if k in report}
+            for key in ('failures','unverified'):
+                p.clone.native_experience[key] = report.get(key,[])[:40]
+                p.clone.native_experience[key+'_count'] = len(report.get(key,[]))
+            write_artifact(p,'EXPERIENCE.md',render_experience(report))
+            discovered = report.get('asset_discovery') or {}
+            if discovered.get('added',0)>0 and p.clone.runtime_asset_rounds<2:
+                p.clone.runtime_asset_rounds += 1
+                if p.clone.source_snapshot:
+                    p.clone.source_snapshot.update({k:discovered[k]for k in ('assets','bytes')if k in discovered})
+                p.sections_done=[];p.sections_checked=[];p.build_passes=[]
+                p.integrated=False;p.qa_passed=False;p.preview_url=None
+                p.step=Step.B8_DESIGN
+                return {'pipeline':p,'notice':f"B11 · Thu thêm {discovered['added']} tài nguyên frontend từ tương tác nguồn. Dev dựng lại qua B8–B10 rồi kiểm tra lại (lượt {p.clone.runtime_asset_rounds}/2)."}
+            return {'pipeline':p,'notice':f"B11 · Đã kiểm tra cuộn/effect/control: {report['status']}. Tiếp tục Master QA; chưa chứng nhận khớp mọi frame."}
         if p.qa_passed and p.mode == BuildMode.CLONE and p.clone and getattr(deps.build, "compare", None):
             return await b11_accept(p, spec, sections)
         try:

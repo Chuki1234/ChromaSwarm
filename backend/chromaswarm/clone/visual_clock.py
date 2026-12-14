@@ -6,22 +6,29 @@ anchored to component readiness. The same sequence is replayed without screensho
 
 STEP_CLOCK = r'''(() => {
   const callbacks=new Map(), animations=new Map(), contexts=new Map(), timers=new Map();
-  let time=0, next=1;
+  let time=0, next=1, native=window.__chromaNativeBootstrap===true;
   const realNow=performance.now.bind(performance);
+  const realDate=Date.now.bind(Date),raf=window.requestAnimationFrame.bind(window),cancelRaf=window.cancelAnimationFrame.bind(window);
+  const nativeRafs=new Map(),nativeTimers=new Map();
   const created=realNow();
-  const epoch=Date.now();
-  Object.defineProperty(performance,'now',{value:()=>time, configurable:true});
-  Date.now=()=>epoch+time;
-  window.requestAnimationFrame=fn=>{const id=next++;callbacks.set(id,fn);return id};
-  window.cancelAnimationFrame=id=>callbacks.delete(id);
+  let epoch=Date.now();
+  Object.defineProperty(performance,'now',{value:()=>native?realNow():time, configurable:true});
+  Date.now=()=>native?realDate():epoch+time;
+  window.requestAnimationFrame=fn=>{const id=next++;callbacks.set(id,fn);
+    if(native)nativeRafs.set(id,raf(t=>{nativeRafs.delete(id);callbacks.delete(id);fn(t)}));return id};
+  window.cancelAnimationFrame=id=>{callbacks.delete(id);if(nativeRafs.has(id))cancelRaf(nativeRafs.get(id));nativeRafs.delete(id)};
   const timeout=window.setTimeout.bind(window), clearNative=window.clearTimeout.bind(window);
+  const fireNative=id=>{const t=timers.get(id);nativeTimers.delete(id);if(!t||!native)return;
+    if(t.interval===null)timers.delete(id);else {t.wall=realNow()+t.interval;nativeTimers.set(id,timeout(()=>fireNative(id),t.interval))}
+    t.fn(...t.args);};
   const timer=(fn,delay,args,interval)=>{
     if(typeof fn!=='function')return timeout(fn,delay,...args);
-    const id=next++;timers.set(id,{fn,args,due:time+Math.max(0,Number(delay)||0),wall:realNow()+Math.max(0,Number(delay)||0),interval});return id;
+    const id=next++;timers.set(id,{fn,args,due:time+Math.max(0,Number(delay)||0),wall:realNow()+Math.max(0,Number(delay)||0),interval});
+    if(native)nativeTimers.set(id,timeout(()=>fireNative(id),Math.max(0,Number(delay)||0)));return id;
   };
   window.setTimeout=(fn,delay=0,...args)=>timer(fn,delay,args,null);
   window.setInterval=(fn,delay=0,...args)=>timer(fn,delay,args,Math.max(1,Number(delay)||1));
-  window.clearTimeout=window.clearInterval=id=>timers.delete(id);
+  window.clearTimeout=window.clearInterval=id=>{timers.delete(id);if(nativeTimers.has(id))clearNative(nativeTimers.get(id));nativeTimers.delete(id)};
   const get=HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext=function(type,...args){
     const context=get.call(this,type,...args);
@@ -43,9 +50,14 @@ STEP_CLOCK = r'''(() => {
     }
   };
   window.__cvClock={
-    bootstrap(){for(const [id,t] of [...timers])if(t.wall<=realNow()){
+    freeze(){if(!native)return;time=realNow();epoch=realDate()-time;native=false;
+      for(const id of nativeRafs.values())cancelRaf(id);nativeRafs.clear();
+      for(const id of nativeTimers.values())clearNative(id);nativeTimers.clear();
+      for(const t of timers.values())t.due=time+Math.max(0,t.wall-realNow());
+      for(const a of document.getAnimations())animations.set(a,{start:time-(Number(a.currentTime)||0),state:a.playState});sync();},
+    bootstrap(){if(native)return;for(const [id,t] of [...timers])if(t.wall<=realNow()){
       if(t.interval===null)timers.delete(id);else {t.wall+=t.interval;t.due=time+t.interval}t.fn(...t.args)}},
-    step(ms){sync();time+=ms;
+    step(ms){if(native)throw Error('Freeze after native readiness before stepping');sync();time+=ms;
       for(const [id,t] of [...timers])if(t.due<=time){if(t.interval===null)timers.delete(id);else t.due+=t.interval;t.fn(...t.args)}
       const list=[...callbacks.values()];callbacks.clear();for(const fn of list)fn(time);sync();},
     inspect(selector){const e=document.querySelector(selector);if(!e)return null;

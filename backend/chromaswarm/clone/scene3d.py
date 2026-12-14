@@ -30,7 +30,6 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
-from chromaswarm.playwright_engine.style_dna_scraper import open_settled
 
 log = logging.getLogger(__name__)
 
@@ -236,7 +235,7 @@ async def _video(page, box: dict, folder: Path, ms: int) -> dict | None:
 
 
 async def capture_scenes(url: str, models: list[dict], out_dir: Path, *, sample_ms: int = SAMPLE_MS,
-                         video_ms: int = VIDEO_MS) -> list[dict]:
+                         video_ms: int = VIDEO_MS, experience: str | None = None) -> list[dict]:
     """The user's own page: each measured canvas captured as a Three.js scene, a Spline scene or a video loop."""
     out_dir.mkdir(parents=True, exist_ok=True)
     splines: list[str] = []
@@ -248,7 +247,10 @@ async def capture_scenes(url: str, models: list[dict], out_dir: Path, *, sample_
             await context.add_init_script(script=INIT_JS)
             page = await context.new_page()
             page.on("request", lambda r: splines.append(r.url) if SPLINE_URL.match(r.url) else None)
-            await open_settled(page, url)
+            from chromaswarm.clone.reference_page import open_reference
+            ref = await open_reference(page, url, expected=experience, timeout=600)
+            await ref.read(lambda: page.evaluate('document.title'))
+            initial = dict(ref.state)
             for m in models:
                 mid = str(m.get("id") or "")
                 if not SAFE_ID.match(mid):
@@ -283,6 +285,7 @@ async def capture_scenes(url: str, models: list[dict], out_dir: Path, *, sample_
                         entry = await _video(page, box, folder, video_ms)
                 if entry:
                     found.append({"id": mid, **entry})
+            await ref.assert_same(initial)
         finally:
             await browser.close()
     return found

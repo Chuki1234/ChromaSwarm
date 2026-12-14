@@ -206,6 +206,22 @@ def compare_shot(session_id: str, name: str) -> Response:
     return Response(path.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+@app.get('/sessions/{session_id}/experience/{name:path}')
+def experience_artifact(session_id: str, name: str) -> Response:
+    """Only the native audit's public evidence, never arbitrary workspace/app files."""
+    import mimetypes
+    if (not _SAFE_SESSION.fullmatch(session_id)
+            or not re.fullmatch(r'[A-Za-z0-9_@/.-]+\.(?:html|json|md|jpg|webm)',name)
+            or any(p in ('.','..','')for p in name.split('/'))):
+        raise HTTPException(status_code=404,detail='Không có artifact kiểm chứng này.')
+    root=(WORKSPACES/session_id/'artifacts/experience').resolve()
+    path=(root/name).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(status_code=404,detail='Chưa có artifact kiểm chứng này.')
+    return FileResponse(path,media_type=mimetypes.guess_type(path.name)[0]or'application/octet-stream',
+                        headers={'Cache-Control':'no-store'})
+
+
 @app.post("/sessions/{session_id}/publish/{target}")
 async def publish_site(session_id: str, target: str, body: dict | None = None) -> dict:
     """After handover: the built app on Vercel (live link) or GitHub (private repository), with the

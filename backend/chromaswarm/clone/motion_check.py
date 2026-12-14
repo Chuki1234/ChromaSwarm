@@ -34,7 +34,6 @@ from collections import Counter, defaultdict
 
 from playwright.async_api import async_playwright
 
-from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
 from pydantic import BaseModel
 
 from chromaswarm import frame
@@ -89,6 +88,7 @@ class Model3D(BaseModel):
 
 
 class MotionReport(BaseModel):
+    experience: dict = {}  # document/experience checked before and after this pass
     browser_note: str = ""  # why the check ran in Chroma's own window instead of a tab of the user's browser
     has_motion: bool
     items: list[MotionItem] = []
@@ -399,7 +399,8 @@ def _headed() -> bool:
 
 
 async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None = None,
-                         width: int | None = None, height: int | None = None) -> MotionReport:
+                         width: int | None = None, height: int | None = None,
+                         experience: str | None = None) -> MotionReport:
     """Open the reference, operate it and measure every effect (module docstring)."""
     headed = _headed() if headed is None else headed
     width, height = width or frame.width(), height or frame.height()
@@ -415,7 +416,9 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
                                                    args=[f"--window-size={width},{height + 100}", "--window-position=0,0"] if headed else [])
                 page = await browser.new_page(viewport={"width": width, "height": height})
             await page.add_init_script(CONTEXT_HOOK)
-            await goto_ready(page, url)
+            from chromaswarm.clone.reference_page import open_reference
+            ref = await open_reference(page, url, expected=experience, timeout=600)
+            initial = dict(ref.state)
             loaded: dict = {}
             with contextlib.suppress(Exception):  # right away: an intro plays in the first second
                 loaded = await page.evaluate(motion.LOAD_JS)
@@ -481,6 +484,7 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
             if overlay:
                 with contextlib.suppress(Exception):
                     await overlay.hud(None)
+            await ref.assert_same(initial)
         finally:
             if tab:
                 await tabs.user_browser.close_tab(tab)
@@ -489,6 +493,7 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
             if browser:
                 await browser.close()
     report = build_report(boxes, timed, post, parallax, steps)
+    report.experience = ref.report()
     report.browser_note = note
     add_intro(report, boxes, loaded)
     for m in models:

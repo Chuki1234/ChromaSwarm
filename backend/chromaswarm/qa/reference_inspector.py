@@ -1,6 +1,7 @@
 """Master's first pass: visit the reference section by section, measure every rendered component,
 and ask vision to name media. DOM facts and fallible visual interpretations are stored separately.
-No clicks, form submissions, API-data capture or invented Three.js geometry in this pass.
+Component visits do not activate controls or capture API data. Preparation may select the public
+experience UI before the pass; neither stage invents Three.js geometry.
 """
 from __future__ import annotations
 
@@ -13,11 +14,13 @@ import os
 import re
 from pathlib import Path
 
+import cv2
+import numpy as np
+
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
 from chromaswarm.playwright_engine import user_browser as tabs
-from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
 from chromaswarm.playwright_engine.swarm import Agent, SwarmOverlay
 from chromaswarm.playwright_engine.inspection_navigation import REVEAL
 
@@ -82,6 +85,29 @@ def reconstruction(item: dict) -> dict:
             "note": "Giữ asset nguồn cùng khung, object-fit và object-position; không đổi ảnh 2D thành scene 3D."}
 
 
+def vision_image(data: bytes) -> tuple[bytes, dict]:
+    """Meet vision providers' minimum image dimensions without changing measured geometry.
+
+    The original screenshot remains the evidence. Enlarging a 2px line does not add detail or prove
+    a logo; only the recognition payload is resampled, with the change recorded beside the crop.
+    """
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError('Không giải mã được crop cho vision.')
+    h, w = image.shape[:2]
+    scale = max(1, 12/min(h, w))
+    resized = cv2.resize(image, (round(w*scale), round(h*scale))) if scale > 1 else image
+    # A very wide/thin component must not become an unbounded payload just to meet the minimum.
+    if max(resized.shape[:2]) > 4096:
+        scale = min(1, 4096/max(h,w))
+        resized = cv2.resize(image, (max(1,round(w*scale)), max(1,round(h*scale))))
+        rh, rw = resized.shape[:2]
+        resized = cv2.copyMakeBorder(resized, 0, max(0,12-rh), 0, max(0,12-rw), cv2.BORDER_REPLICATE)
+    payload = cv2.imencode('.jpg', resized, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes() if scale != 1 or min(h,w)<12 else data
+    return payload, {'original_width':w, 'original_height':h, 'width':resized.shape[1],
+                     'height':resized.shape[0], 'scale':scale, 'scope':'recognition input only; original crop and CSS measurements unchanged'}
+
+
 async def capture_media(page, item: dict, out: Path, cache: dict):
     """Capture while the reader is already here, rather than a separate scrolling pass."""
     media = item.get("media")
@@ -100,7 +126,8 @@ async def capture_media(page, item: dict, out: Path, cache: dict):
         if digest in cache:
             media["semantic"] = cache[digest]
         else:
-            pending = (item, digest, "data:image/jpeg;base64," + base64.b64encode(data).decode())
+            payload, media['vision_input'] = vision_image(data)
+            pending = (item, digest, "data:image/jpeg;base64," + base64.b64encode(payload).decode())
     except Exception as e:
         media["semantic"]["note"] = f"Không chụp được component: {str(e)[:120]}"
     media["reconstruction"] = reconstruction(item)
@@ -184,12 +211,12 @@ async def inspect_page(page, boxes: dict, out: Path, *, vision=None, overlay=Non
         for item in items:
             try:
                 locator = page.locator(item["target"])
-                await locator.evaluate(REVEAL)
+                await locator.evaluate(REVEAL, timeout=3000)
                 if captured := await capture_media(page, item, out, cache):
                     pending_media.append(captured)
                 await page.mouse.move(0, 0)
                 # Re-read the resting metrics after media loading and scrolling, before triggering hover.
-                live = await locator.evaluate(READ_ELEMENT)
+                live = await locator.evaluate(READ_ELEMENT, timeout=3000)
                 item.update(live)
                 item["section_position"] = {"x":item["box"]["x"]-box.get("left",0),
                                             "y":item["box"]["y"]-box.get("top",0)}
@@ -201,8 +228,8 @@ async def inspect_page(page, boxes: dict, out: Path, *, vision=None, overlay=Non
                                       rect["y"]-scroll["y"]+min(rect["height"]/2,20))
                 await page.wait_for_timeout(32)  # Chromium updates :hover on its next rendering frame
                 # A bare :hover intentionally excludes non-links in Chromium's quirks mode.
-                item["hovered"] = await locator.evaluate("e => e.matches(CSS.escape(e.localName) + ':hover')")
-                item["hover_style"] = (await locator.evaluate(READ_ELEMENT))["style"]
+                item["hovered"] = await locator.evaluate("e => e.matches(CSS.escape(e.localName) + ':hover')", timeout=3000)
+                item["hover_style"] = (await locator.evaluate(READ_ELEMENT, timeout=3000))["style"]
                 if overlay:
                     keys = ["geometry", "style", "media" if item.get("media") else "type"]
                     await overlay._call("inspectWorkers", [f"read-{key}" for key in keys], item["target"])
@@ -259,7 +286,8 @@ def render(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def inspect_reference(url: str, boxes: dict, out: Path, *, headed: bool | None = None, vision=None) -> dict:
+async def inspect_reference(url: str, boxes: dict, out: Path, *, headed: bool | None = None, vision=None,
+                            experience: str | None = None) -> dict:
     headed = os.getenv("CHROMASWARM_HEADED", "1") != "0" if headed is None else headed
     async with async_playwright() as pw:
         tab = await tabs.user_browser.open_tab() if headed else None
@@ -271,14 +299,22 @@ async def inspect_reference(url: str, boxes: dict, out: Path, *, headed: bool | 
                 browser = await pw.chromium.launch(headless=not headed)
                 page = await browser.new_page(viewport=frame.viewport())
             await page.add_init_script(CONTEXT_HOOK)
-            await goto_ready(page, url)
-            with contextlib.suppress(Exception):
-                await page.wait_for_load_state("networkidle",timeout=8000)
+            from chromaswarm.clone.reference_page import open_reference
+            ref = await open_reference(page, url, expected=experience, timeout=1800)
+            initial = dict(ref.state)
             overlay = await SwarmOverlay.attach(page, instant=not headed, speed=2)
             if vision is None:
                 from chromaswarm.qa.critic import vision_chat
                 vision = vision_chat()
             report = await inspect_page(page, boxes, out, vision=vision, overlay=overlay)
+            try:
+                await ref.assert_same(initial)
+            except Exception as exc:
+                report['status'] = 'unverified'
+                report['experience'] = {'status':'unverified', 'error':str(exc)[:240]}
+                (out / 'inspection.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+                raise
+            report['experience'] = ref.report()
             report["browser_note"] = tabs.user_browser.note() if headed and tab is None else ""
             return report
         finally:

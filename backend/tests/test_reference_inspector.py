@@ -23,6 +23,17 @@ BOXES = {"hero":{"top":0,"left":0,"width":900,"height":650},
          "scene":{"top":650,"left":0,"width":900,"height":650}}
 
 
+def test_tiny_crop_payload_meets_vision_minimum_without_replacing_original_evidence():
+    import cv2
+    import numpy as np
+    from chromaswarm.qa.reference_inspector import vision_image
+    original = cv2.imencode('.jpg', np.full((2,16,3), 100, np.uint8))[1].tobytes()
+    payload, info = vision_image(original)
+    assert cv2.imdecode(np.frombuffer(original,np.uint8),1).shape[:2] == (2,16)
+    assert cv2.imdecode(np.frombuffer(payload,np.uint8),1).shape[:2] == (12,96)
+    assert info['original_height']==2 and info['height']==12 and info['scale']==6
+
+
 class Vision:
     def complete_json(self, system, user, images, max_tokens):
         assert "untrusted" in system and all(i.startswith("data:image/jpeg;base64,") for i in images)

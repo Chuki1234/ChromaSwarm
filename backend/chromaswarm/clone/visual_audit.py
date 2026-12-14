@@ -78,18 +78,31 @@ async def _ready(page, selector: str | None = None, timeout: float = 25) -> dict
     raise TimeoutError(f'Visual target did not become render-ready: {selector}')
 
 
-async def _context(browser, viewport, dpr):
+async def _context(browser, viewport, dpr, *, prepare=False):
     ctx = await browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, device_scale_factor=dpr,
                                     reduced_motion='no-preference', locale='en-US', timezone_id='UTC')
-    await ctx.add_init_script(STEP_CLOCK)
+    await ctx.add_init_script(('window.__chromaNativeBootstrap=true;\n'if prepare else '')+STEP_CLOCK)
     return ctx
 
 
-async def discover(browser, url: str, viewport: tuple[int, int], dpr: float = 1, hints=()) -> list[dict]:
-    ctx = await _context(browser, viewport, dpr)
+async def _open(page, url, *, prepare=False, expected=None, built=False):
+    if not prepare:
+        await page.goto(url,wait_until='domcontentloaded',timeout=45000)
+        return None
+    from chromaswarm.clone.reference_page import open_reference
+    from urllib.parse import urlsplit
+    ref=await open_reference(page,url,expected=expected,timeout=180)
+    if built and urlsplit(page.url).netloc!=urlsplit(url).netloc:
+        raise ValueError('Preview left its origin during visual preparation')
+    await page.evaluate('window.__cvClock.freeze()')
+    return ref
+
+
+async def discover(browser, url: str, viewport: tuple[int, int], dpr: float = 1, hints=(), *, prepare=False, expected=None) -> list[dict]:
+    ctx = await _context(browser, viewport, dpr,prepare=prepare)
     try:
         page = await ctx.new_page()
-        await page.goto(url, wait_until='domcontentloaded', timeout=45000)
+        ref=await _open(page,url,prepare=prepare,expected=expected)
         await _ready(page)
         # Bring lazy-mounted scenes into existence. This discovery run is separate from every measurement.
         height = await page.evaluate('document.documentElement.scrollHeight')
@@ -99,14 +112,17 @@ async def discover(browser, url: str, viewport: tuple[int, int], dpr: float = 1,
             await asyncio.sleep(.03)
         await page.evaluate('scrollTo({top:0,behavior:"instant"})')
         await _step(page, 0)
-        return await page.evaluate(DISCOVER, list(hints))
+        inventory=await page.evaluate(DISCOVER, list(hints))
+        if ref:await ref.assert_same(ref.state)
+        return inventory
     finally:
         await ctx.close()
 
 
 async def capture(browser, url: str, target: dict, viewport: tuple[int, int], folder: Path,
-                  *, dpr: float = 1, checkpoints=CHECKPOINTS, built: bool = False) -> tuple[list[dict], dict]:
-    ctx = await _context(browser, viewport, dpr)
+                  *, dpr: float = 1, checkpoints=CHECKPOINTS, built: bool = False,
+                  prepare=False, expected=None) -> tuple[list[dict], dict]:
+    ctx = await _context(browser, viewport, dpr,prepare=prepare)
     frames, errors = [], []
     selector = target.get('built_selector') if built else target.get('reference_selector')
     selector = selector or target['selector']
@@ -114,7 +130,7 @@ async def capture(browser, url: str, target: dict, viewport: tuple[int, int], fo
     try:
         page = await ctx.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)[:300]))
-        await page.goto(url, wait_until='domcontentloaded', timeout=45000)
+        ref=await _open(page,url,prepare=prepare,expected=expected,built=built)
         await page.evaluate('y=>scrollTo({top:y,behavior:"instant"})', target.get('scroll_y', 0))
         ready = await _ready(page, selector)
         # A duplicate selector is ambiguous, never silently take the first component.
@@ -154,7 +170,9 @@ async def capture(browser, url: str, target: dict, viewport: tuple[int, int], fo
             frames.append({'ms': ms, 'image': image, 'background': background, 'dom': dom})
         (folder/'capture.json').write_text(json.dumps({'ready': ready, 'errors': errors, 'selector': selector,
                                                       'frames': [{'ms': f['ms'], 'dom': f['dom']} for f in frames]}, indent=2))
-        return frames, {'ready': ready, 'errors': errors, 'selector': selector, 'pointer': pointer}
+        if ref:await ref.assert_same(ref.state)
+        return frames, {'ready': ready, 'errors': errors, 'selector': selector, 'pointer': pointer,
+                        'experience':ref.report()if ref else None}
     except Exception:
         try:
             diagnostic = await page.evaluate('''s=>({target:window.__cvClock?.inspect(s),images:[...document.images].filter(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&r.bottom>0&&r.top<innerHeight}).map(e=>({src:e.currentSrc||e.src,complete:e.complete,width:e.naturalWidth}))})''', selector)
@@ -169,7 +187,8 @@ async def capture(browser, url: str, target: dict, viewport: tuple[int, int], fo
 
 async def audit_urls(reference_url: str, built_url: str, out: Path, *, targets: list[dict] | None = None,
                      viewports=VIEWPORTS, dpr: float = 1, checkpoints=CHECKPOINTS,
-                     target_budget: int = 24, repeat_reference: bool = True, hints=()) -> dict:
+                     target_budget: int = 24, repeat_reference: bool = True, hints=(),prepare=False,
+                     expected=None,audit_budget_seconds: float | None = None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     result = {'status': 'unverified', 'method': 'frozen-background-subtraction + foreground-IoU + bbox + SSIM + temporal checkpoints',
               'timeline': 'component-ready, stepped RAF/performance/CSS; real network readiness reported separately',
@@ -177,17 +196,28 @@ async def audit_urls(reference_url: str, built_url: str, out: Path, *, targets: 
               'strict_exact_required': True, 'dpr': dpr, 'targets': [], 'unverified': [], 'exact_pixels': False}
     result['sampling'] = {'checkpoints_ms': list(checkpoints), 'duration_ms': checkpoints[-1] if checkpoints else 0,
                           'dense': len(checkpoints)>16}
+    result['preparation']={'native_bootstrap':prepare,'expected':expected,
+                           'scope':'post-ready timeline; loading/entrance before readiness not certified'if prepare else 'stepped from initial load'}
+    started=time.monotonic()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
         try:
             for viewport in viewports:
                 applicable = [h for h in hints if h.get('measured_width', viewport[0]) == viewport[0]]
-                inventory = targets if targets is not None else await discover(browser, reference_url, viewport, dpr, applicable)
+                try:
+                    inventory = targets if targets is not None else await discover(browser, reference_url, viewport, dpr, applicable,prepare=prepare,expected=expected)
+                except Exception as exc:
+                    result['unverified'].append({'viewport':viewport,'reason':'discovery: '+str(exc)[:400]})
+                    continue
                 inventory = sorted(inventory, key=lambda t:(t.get('scroll_y',0), str(t.get('section') or '')))
                 if len(inventory) > target_budget:
                     result['unverified'].append({'viewport': viewport, 'reason': 'target budget exceeded',
                                                  'targets': inventory[target_budget:]})
                 for i, target in enumerate(inventory[:target_budget]):
+                    if audit_budget_seconds is not None and time.monotonic()-started>=audit_budget_seconds:
+                        result['unverified'].append({'viewport':viewport,'reason':'visual audit time budget exceeded',
+                                                     'targets':inventory[i:]})
+                        break
                     folder = out / f'{viewport[0]}x{viewport[1]}-{i:03d}'
                     folder.mkdir(parents=True, exist_ok=True)
                     item = {'id': target.get('id', str(i)), 'kind': target.get('kind', 'effect'),
@@ -195,15 +225,15 @@ async def audit_urls(reference_url: str, built_url: str, out: Path, *, targets: 
                     try:
                         if target.get('unresolved'):
                             raise ValueError('Motion Inspector target was not found on the reference; no silent skip')
-                        ref, rm = await capture(browser, reference_url, target, viewport, folder/'reference', dpr=dpr, checkpoints=checkpoints)
+                        ref, rm = await capture(browser, reference_url, target, viewport, folder/'reference', dpr=dpr, checkpoints=checkpoints,prepare=prepare,expected=expected)
                         paired = {**target, 'pointer': rm['pointer']}  # same screen coordinates, never re-center on a misplaced clone
-                        generated, gm = await capture(browser, built_url, paired, viewport, folder/'built', dpr=dpr, checkpoints=checkpoints, built=True)
+                        generated, gm = await capture(browser, built_url, paired, viewport, folder/'built', dpr=dpr, checkpoints=checkpoints, built=True,prepare=prepare,expected=expected)
                         # CV over dense full-resolution frames must not block Studio/WebSocket's event loop.
                         comparison = await asyncio.to_thread(compare_sequence, ref, generated, folder)
                         item.update(comparison)
                         item['reference_capture'], item['built_capture'] = rm, gm
                         if repeat_reference:
-                            repeat, _ = await capture(browser, reference_url, paired, viewport, folder/'reference-repeat', dpr=dpr, checkpoints=checkpoints)
+                            repeat, _ = await capture(browser, reference_url, paired, viewport, folder/'reference-repeat', dpr=dpr, checkpoints=checkpoints,prepare=prepare,expected=expected)
                             repeat_folder = folder/'repeatability'
                             repeat_folder.mkdir(exist_ok=True)
                             repeatability = await asyncio.to_thread(compare_sequence, ref, repeat, repeat_folder)
