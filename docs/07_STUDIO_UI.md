@@ -139,3 +139,7 @@ existing B10/last-stage comparisons continue to work. Regenerating local derived
 change the saved graph checkpoint. Tests: `backend/tests/test_clone_sketch.py` (measuring, SVG,
 section dimensions, API) and `test_clone_sketch_e2e.py` (isolated transport, real Studio, keyboard,
 reload, 320/768/1024/1440px).
+
+## Ảnh tìm trên mạng (photo-choices.tsx)
+
+Tin nhắn gửi khi bật “Tìm kiếm trên mạng” mà hỏi về ảnh hiện các ảnh tìm được (bot ảnh đã xem qua) thành lưới 2 cột trên điện thoại, 4 cột từ 640px. Mỗi ảnh là một nút bật/tắt (`aria-pressed`, dấu tích), dưới ảnh là tác giả và giấy phép, bấm mở trang nguồn. Nút “Dùng N ảnh cho trang” chỉ bật khi lựa chọn khác với bản đã lưu; tải lại trang vẫn giữ lựa chọn.

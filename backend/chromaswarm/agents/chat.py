@@ -93,6 +93,8 @@ def guard(turn: ChatTurn, question: dict | None, message: str) -> ChatTurn:
         if value is None:
             return ChatTurn(intent="ask", reply=turn.reply or "Bạn chọn giúp mình một phương án trong danh sách nhé.")
         return ChatTurn(intent="answer", reply=turn.reply, answer=value)
+    if kind == "pillars":  # all missing pillars at once: the user's own words are read for every one of them
+        return ChatTurn(intent="answer", reply=turn.reply, answer=message)
     if kind in ("clone_source", "assets", "handover", "recommend_url"):
         return turn if turn.answer not in (None, "") else ChatTurn(intent="ask", reply=turn.reply)
     # text / free-text pillar questions: the user's own words go to interpret(), never a paraphrase

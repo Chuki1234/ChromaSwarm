@@ -49,8 +49,9 @@ PAGE_WORDS: dict[str, list[str]] = {
     "pricing": ["trang bảng giá", "pricing page"],
 }
 # The user said where photos come from: B4 (assets) needs no question.
-ASSETS_SAID = re.compile(r"unsplash|pexels|ảnh (?:mẫu|minh h[oọ]a|stock|miễn phí)|chưa có (?:ảnh|hình)|"
-                         r"không có (?:ảnh|hình)|dùng ảnh (?:có sẵn|của hệ thống)", re.I)
+# matched on accent-folded text: "chua co anh" typed without diacritics says the same
+ASSETS_SAID = re.compile(r"unsplash|pexels|\banh (?:mau|minh hoa|stock|mien phi)\b|\bchua co (?:anh|hinh)\b|"
+                         r"\b(?:khong|ko) co (?:anh|hinh)\b|\bdung anh (?:co san|cua he thong|mau)\b")
 # Evidence for a tone must name a tone; "tối giản" (minimal) is not "tối" (dark). Checked on accent-folded
 # text so "nen toi" typed without diacritics counts too.
 TONE_WORDS = re.compile(r"\b(?:sang|toi|den|trang|kem|giay|nga|be|dark|light|nen|mode)\b")
@@ -60,7 +61,6 @@ STYLE_WORDS = re.compile(r"\b(?:phong cach|cam giac|giao dien|style|vibe|sang tr
                          r"than thien|am ap|am cung|gan gui|de thuong|vui ve|tre trung|thu cong|organic|moc mac|"
                          r"ca tinh|tao bao|pha cach|duong pho|noi loan|brutal\w*|bold|nang dong)\b")
 # A quote right after a negation states what the user does NOT want ("không muốn nền tối").
-NEGATION = re.compile(r"\b(?:khong|dung|chang|tranh|not|no|without|ko|k)\b(?:\s+\w+){0,2}\s*$")
 
 # Section kinds a brief can ask for -> buildable structure (planner / developer.nextjs).
 SECTION_KINDS: dict[str, tuple[str, str]] = {
@@ -224,10 +224,33 @@ def _supported(field: str, value, raw: dict, prompt: str):
 
 
 def negated(quote: str, prompt: str) -> bool:
-    """The quote follows "không / đừng / tránh ..." in the prompt: the user rejects it."""
-    q, p = _norm(quote), f" {_norm(prompt)} "
-    i = p.find(f" {q} ")
-    return i >= 0 and bool(NEGATION.search(p[:i]))
+    """The quote follows "không / đừng / tránh ..." in the same clause of the prompt: the user rejects it."""
+    q = _norm(quote)
+    words = [w for w in re.split(r"\s+", re.sub(r"([.,;:!?\n]+)", r" \1 ", prompt or "")) if w]
+    folded = [_norm(w) for w in words]
+    n = len(q.split())
+    for i in range(len(words)):
+        if " ".join(x for x in folded[i:i + n * 2] if x).startswith(q) and folded[i]:
+            return negates(" ".join(words[:i]))
+    return False
+
+
+# Words that turn what follows into a "no". Typed without diacritics "dung" is both "đừng" (don't) and "dùng" (use):
+# it counts only before the words a "don't" usually takes ("dung lam", "dung dung", "dung de", "dung qua").
+_NO = re.compile(r"^(?:không|ko|k|khong|đừng|chẳng|chang|chả|tránh|tranh|not|no|without|never|don'?t|avoid)$", re.I)
+_DONT_BARE = re.compile(r"^(?:lam|dung|de|qua|co|xai|them|nen|mau|kieu)$")
+
+
+def negates(before: str) -> bool:
+    """The last clause of `before` (text up to a named thing) ends in a negation within 3 words."""
+    clause = re.split(r"[.,;:!?\n]", before or "")[-1].split()
+    tail = [w.strip("“”\"'()").lower() for w in clause[-3:]]
+    for k, w in enumerate(tail):
+        if _NO.match(w):
+            return True
+        if w == "dung" and k + 1 < len(tail) and _DONT_BARE.match(_norm(tail[k + 1])):
+            return True
+    return False
 
 
 def validate(raw: dict, prompt: str) -> Brief:
@@ -295,7 +318,7 @@ def _literal_facts(prompt: str) -> dict:
     m = re.search(rf"\bmàu\s+(?:(?:chủ đạo|nhấn|thương hiệu|chính)\s+)?(?:là\s+)?({names})\b", low)
     page = next((slug for slug, words in PAGE_WORDS.items()
                  if any(re.search(rf"\b{re.escape(w)}\b", low) for w in words)), None)
-    return {"page": page, "assets_said": bool(ASSETS_SAID.search(prompt)),
+    return {"page": page, "assets_said": bool(ASSETS_SAID.search(_norm(prompt))),
             "named_accent": COLOR_NAMES[m.group(1)] if m else None, "cta": extract_cta(prompt)}
 
 

@@ -98,7 +98,7 @@ def test_fixes_that_break_master_qa_are_all_dropped(tmp_path):
 
 
 def test_a_named_brand_is_used_instead_of_the_prompt_sentence():
-    from chromaswarm.developer.content import named_brand
+    from chromaswarm.developer.creative_copy import named_brand
     assert named_brand("Làm landing page cho phần mềm quản lý kho StockPilot dành cho shop online") == "StockPilot"
     assert named_brand("Web bán trà tên Mộc Trà ở Đà Lạt") == "Mộc Trà"
     assert named_brand("web bán đồ nội thất tối giản") is None

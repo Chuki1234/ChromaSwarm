@@ -55,8 +55,10 @@ from chromaswarm.developer.i18n import normalise
 from chromaswarm.build.runtime import SectionCheck
 from chromaswarm.agents.brief import Brief, mode_from_background
 from chromaswarm.attachments import apply_to_state as apply_attachments
+from chromaswarm.developer.photo_search import apply_picks
 from chromaswarm.agents.creative_director import CreativeDirector, input_key as direction_key, render as render_direction
-from chromaswarm.developer.content import build_copy, site_name
+from chromaswarm.developer.content import build_copy
+from chromaswarm.developer.creative_copy import site_name
 from chromaswarm.developer.copywriter import copy_key
 from chromaswarm.developer.industry import pack_for as industry_pack
 from chromaswarm.developer.real_content import fields as real_fields, parse as parse_real
@@ -178,11 +180,13 @@ def scope_gap(draft: str | None) -> str:
     return "nút QUAN TRỌNG NHẤT bạn muốn khách bấm (ví dụ: Mua ngay, Đặt lịch, Đăng ký)"
 
 
-def prefill_from_brief(p, brief) -> list[str]:
-    """Pillars the brief answers in the user's own words; returns what was filled (for the notice)."""
+def prefill_from_brief(p, brief, text: str | None = None) -> list[str]:
+    """Pillars the brief answers in the user's own words; returns what was filled (for the notice).
+    `text`: the words the brief was read from (default: the first prompt)."""
     labels = {o.value: o.label for q in PILLAR_QUESTIONS.values() for o in q[1]}
     filled: list[str] = []
-    if not p.pillars.layout and (named := style_in_text(p.raw_prompt or "")):  # "bố cục Bento Grid" in the prompt
+    text = p.raw_prompt or "" if text is None else text
+    if not p.pillars.layout and (named := style_in_text(text)):  # "bố cục Bento Grid" in the prompt
         set_layout(p, named)
         filled.append(f"{PILLAR_LABELS['layout_style']} “{STYLES[named].name}”")
     for pillar in ("theme", "layout", "margins"):
@@ -194,7 +198,7 @@ def prefill_from_brief(p, brief) -> list[str]:
     if mode and not p.pillars.color:
         p.pillars.color = f"{mode} {brief.accent}" if brief.accent else mode
         filled.append(f"Màu “{labels.get(mode, mode)}”")
-    if not p.pillars.surface and (named := surface_in_text(p.raw_prompt or "")):
+    if not p.pillars.surface and (named := surface_in_text(text)):
         p.pillars.surface = named  # "glassmorphism / backdrop-blur" in the brief
         filled.append(f"Chất liệu “{SURFACES[Surface(named)].label_vi}”")
     if (scope := brief.scope()) and not p.pillars.scope:
@@ -309,6 +313,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     def _copy(state: GraphState) -> PipelineState:
         p = state.pipeline.model_copy(deep=True)
         apply_attachments(p, deps.artifacts_root)
+        apply_picks(p, deps.artifacts_root)
         return p
 
     def write_artifact(p: PipelineState, name: str, content: str) -> None:
@@ -630,7 +635,11 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         pages, first = agent.sitemap_for(p.domain)
         p.sitemap = pages
         asked = (p.brief or {}).get("page")
-        if asked in {pg.slug for pg in pages}:  # "làm landing page": no need to ask which page
+        slugs = {pg.slug for pg in pages}
+        if asked in ("landing", "home") and asked not in slugs:
+            # "landing page" / "trang chủ" for a kind of site that has only the other one: it is the same first page
+            asked = next((s for s in ("home", "landing") if s in slugs), None)
+        if asked in slugs:  # "làm landing page": no need to ask which page
             p.selected_page = asked
             next(pg for pg in p.sitemap if pg.slug == asked).status = PageStatus.BUILDING
             p.advance()
@@ -694,6 +703,16 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     return {"pipeline": p, "notice": "Mình chưa hiểu rõ — bạn chọn một chất liệu trong danh sách nhé."}
                 p.pillars.surface = value
                 return {"pipeline": p, "notice": None}
+        missing = p.pillars.missing()
+        # The prompt already said part of it (read at B2): ask the rest at once. A vague prompt keeps the guided one-by-one talk.
+        if p.mode is not BuildMode.CLONE and p.brief and 2 <= len(missing) < len(Pillars.ORDERED_FIELDS):
+            if "layout" in missing and (named := style_in_text(p.raw_prompt or "")):
+                set_layout(p, named)  # already named in the first message: not asked again
+                return {"pipeline": p, "notice": state.notice}
+            answer = interrupt(grouped_question(p, agent, missing, state.notice).model_dump())
+            if isinstance(answer, dict) and answer.get("revise") in Pillars.ORDERED_FIELDS:
+                return revise_pillar(p, agent, answer)
+            return answer_pillars(p, agent, deps.brief_reader, missing, answer)
         pillar = p.pillars.next_question()
         if pillar == "layout" and p.mode is not BuildMode.CLONE and (named := style_in_text(p.raw_prompt or "")):
             set_layout(p, named)  # already named in the first message: not asked again
@@ -707,19 +726,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         q.note = state.notice
         answer = interrupt(q.model_dump())
         if isinstance(answer, dict) and answer.get("revise") in Pillars.ORDERED_FIELDS:
-            # Creative chat: change a pillar answered earlier; the pending question stays.
-            target = answer["revise"]
-            text = str(answer.get("text") or "")
-            value = (style_in_text(text, answering=True) if target == "layout" else None) or agent.interpret(target, text)
-            if value is None:
-                return {"pipeline": p, "notice": "Mình chưa hiểu rõ điều bạn muốn đổi, bạn nói cụ thể hơn nhé."}
-            if target == "layout":
-                set_layout(p, value)
-            else:
-                setattr(p.pillars, target, value)
-            if p.can_advance():
-                p.advance()
-            return {"pipeline": p, "notice": f"Đã đổi {PILLAR_LABELS.get(target, 'đối tượng & CTA')}."}
+            return revise_pillar(p, agent, answer)
         if pillar == "scope":
             # Audience and main action often come in separate messages: judge them together.
             new = str(answer).strip()
@@ -1043,7 +1050,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                     base = build_copy(p.model_copy(update={"page_copy": None}))
                     p.page_copy = await asyncio.to_thread(deps.copywriter, p, base)
                     p.page_copy_key = key
-            own_photos = bool(shared_photos(p)) or any(a.get("kind") == "image" for a in p.attachments)  # photos attached to single items leave the rest to the bot
+            own_photos = bool(shared_photos(p)) or any(a.get("kind") == "image" for a in p.attachments) or len(p.chosen_photos) >= 3  # photos attached to single items leave the rest to the bot
             if deps.photo_bot and p.mode is not BuildMode.CLONE and not own_photos and (not p.preview_url or photo_wishes(p)):
                 key = photo_key(p)
                 if p.page_photos_key != key:  # once per project brief: the bot searches and looks at photos
@@ -1589,3 +1596,7 @@ class PipelineRunner:
                 if snap["question"] is None and not snap["finished"]:
                     await on_progress(snap)
         return await self.snapshot(session_id)
+
+
+# Creative-only B3 steps live in their own module (state_machine/creative_steps.py); imported last, it uses this one.
+from chromaswarm.state_machine.creative_steps import GROUP_LABELS, answer_pillars, grouped_question, revise_pillar  # noqa: E402,F401

@@ -94,7 +94,7 @@ def test_copywriter_preview_is_used_when_valid_and_dropped_when_not():
                    ["Túi tote canvas", "SKU TT-003 · còn 0", "Hết hàng"]]}
     out = validate({**good(base), "preview": pv}, base, facts_for(st, base))
     assert out["preview"]["rows"][0][0] == "Áo thun basic trắng M"
-    from chromaswarm.developer.content import apply_written_copy
+    from chromaswarm.developer.creative_copy import apply_written_copy
     assert apply_written_copy(base, out).preview_rows[2][2] == "Hết hàng"
     bad = {**pv, "rows": pv["rows"][:2]}
     assert validate({**good(base), "preview": bad}, base, facts_for(st, base))["preview"] is None

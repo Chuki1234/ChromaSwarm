@@ -1,4 +1,4 @@
-"""Compositions of the 40 layout styles (agents/layout_library.py): one stylesheet per style, written to
+"""Compositions of the 41 layout styles (agents/layout_library.py): one stylesheet per style, written to
 `app/layout.css` between surface.css and heal.css, so B11 heal rules still win.
 
 The templates' markup stays the same; a style re-composes it. Rules every block keeps, checked by Master QA:
@@ -8,6 +8,8 @@ their own states and borders.
 """
 
 from __future__ import annotations
+
+import re
 
 D = "@media (min-width: 1024px)"
 
@@ -818,7 +820,59 @@ CSS["organic-fluid"] = f"""
 """
 
 
+# A design studio's own site: one ground, one typeface voice, labels in a narrow left column, the accent kept for
+# the one place the visitor is asked to act (the closing band), a very large name closing the page.
+CSS["studio-minimal"] = HEAD_LEFT + f"""
+.s-alt {{ background: var(--bg-primary); }}
+/* tighter than the base rhythm: two sections apart is one gap, not a screen of nothing (user: "quá nhiều khoảng trắng") */
+.s {{ padding-block: calc(var(--section-y) * 0.75); }}
+.art, .hero-editorial > .art, .bento .art, .z-rows .art {{ border-radius: var(--radius-sm); }}
+.t-display, .t-h1, .t-h2 {{ letter-spacing: -0.035em; }}
+.t-display {{ line-height: 1.02; }}
+.eyebrow {{ color: var(--text-secondary); letter-spacing: 0; text-transform: none; }}
+.s-metrics .metrics {{ gap: 0; padding: 0; border: 0; border-top: 1px solid var(--border-subtle); }}
+/* each figure spans two rows of the list's grid (subgrid): every value starts on one line, every label on the next,
+   whatever wraps; never labels pushed to the bottom at different heights (user: "cái lên cái xuống") */
+.metrics {{ grid-auto-rows: auto; }}
+.metric {{ display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 32px; align-content: start; padding: 24px 0; }}
+.metric dt {{ font-size: var(--text-display); line-height: 1; letter-spacing: -0.04em; }}
+.metric dd::before {{ content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
+  background: var(--text-secondary); vertical-align: middle; }}
+.s-band {{ background: var(--accent); color: var(--accent-fg); }}
+.s-band .t-h2, .s-band .band-note, .s-band .link-arrow {{ color: var(--accent-fg); }}
+.s-band .btn-inverse {{ background: var(--accent-fg); color: var(--accent); }}
+.s-footer {{ border-top: 0; }}
+.footer-word {{ display: block; }}
+/* the product's own interface in a device: a dark bezel, the screen inside it */
+.s-hero-editorial .pp, .s-hero .pp {{ border: 12px solid var(--text-primary); border-radius: var(--radius-lg); }}
+/* the names are the list: larger than the section's own title */
+.work-name {{ font-size: var(--text-h2); letter-spacing: -0.035em; }}
+.s-work .section-head .t-h2 {{ font-size: var(--text-h4); }}
+@media (max-width: 1023px) {{ .metrics {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+{D} {{
+  /* no opening rule takes the first row here (swiss-grid has one): the head starts level with the content */
+  .s-bento > .container > .section-head, .s-grid > .container > .row, .s-scroller > .container > .section-head {{ grid-row: 1 / span 4; }}
+  .t-display {{ max-width: 18ch; }}
+  .metric + .metric {{ padding-left: 24px; border-left: 1px solid var(--border-subtle); }}
+  .z-rows > .split, .z-rows > .split.is-flipped {{ grid-template-columns: 3fr 9fr; align-items: start; }}
+  .z-rows > .split > .art, .z-rows > .split > .pp, .z-rows > .split.is-flipped > :first-child {{ order: 2; }}
+  .z-rows .t-h2 {{ font-size: var(--text-h3); }}
+  .band {{ grid-template-columns: 9fr 3fr; }}
+}}
+"""
+
+
+# Figures set very large (display / h1 / h2) are for short numbers ("14 ngày"). A list with a worded value
+# ("Trên điện thoại", "Miễn phí") would wrap it to three lines beside one-line neighbours: the template marks
+# such a list `is-words` and these styles drop the whole row to one smaller size (h2: one line in a quarter column), so the row stays level.
+_BIG_FIGURE = re.compile(r"\.metric dt \{ ?font-size: var\(--text-(?:display|h1|h2)\)")
+WORDED_FIGURES = ".s-metrics .metrics.is-words .metric dt { font-size: var(--text-h2); line-height: 1.1; letter-spacing: -0.03em; }\n"
+
+
 def layout_css(style_id: str | None) -> str:
     if style_id not in CSS:
         return "/* Layout: no named style — the layout pillar's own composition (base.css). */\n"
-    return f"/* Layout style: {style_id} (agents/layout_library.py). Tokens only. */\n{PREVIEW_FIT}{CSS[style_id].strip()}\n"
+    css = CSS[style_id].strip() + "\n"
+    if _BIG_FIGURE.search(css):
+        css += WORDED_FIGURES
+    return f"/* Layout style: {style_id} (agents/layout_library.py). Tokens only. */\n{PREVIEW_FIT}{css}"

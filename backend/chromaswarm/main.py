@@ -40,6 +40,7 @@ from chromaswarm.agents.brief import build_brief_reader
 from chromaswarm.agents.creative_director import build_director
 from chromaswarm.developer.copywriter import build_copywriter
 from chromaswarm.developer.photo_bot import build_photo_bot
+from chromaswarm.developer import photo_search
 from chromaswarm.design.reference_vision import build_screenshot_reader
 from chromaswarm.developer.stylist import build_stylist
 from chromaswarm.qa.section_eye import build_section_eye
@@ -643,6 +644,9 @@ async def chat(session_id: str, ws: WebSocket, text: str, web: bool = False) -> 
 async def web_chat(session_id: str, ws: WebSocket, p, question: dict | None, text: str) -> None:
     """A question answered from the web with its sources. Never resumes the graph: the pending
     question, the gates and the plan stay exactly as they were (agents/web_search.py)."""
+    if photo_search.wants_photos(text) and DEPS.photo_bot is not None:
+        await photo_chat(session_id, p, text)
+        return
     if web_search is None:
         await ws.send_json({"type": "error", "message": "Tìm kiếm trên mạng cần một model qua OpenRouter trong backend/.env."})
         return
@@ -660,6 +664,34 @@ async def web_chat(session_id: str, ws: WebSocket, p, question: dict | None, tex
     del history[:-40]
     await broadcast(session_id, {"type": "chat", "role": "assistant", "text": result.reply, "intent": "ask", "web": True,
                                  "sources": [s.model_dump() for s in result.sources]})
+
+
+async def photo_chat(session_id: str, p, text: str) -> None:
+    """Photos searched on the web for what the user asked, shown in the chat to pick from (developer/photo_search.py)."""
+    history = CHATS[session_id]
+    history.append({"role": "user", "text": text, "web": True})
+    await broadcast(session_id, {"type": "chat", "role": "user", "text": text, "web": True})
+    found, why = await asyncio.to_thread(photo_search.find, DEPS.photo_bot, p, text)
+    reply = (f"Mình tìm được {len(found)} ảnh có giấy phép dùng cho web. Chọn ảnh bạn thích rồi bấm “Dùng cho trang”: "
+             "ảnh được dùng ở lần dựng hoặc tinh chỉnh tiếp theo." if found else f"Chưa có ảnh phù hợp: {why}. Bạn thử tả cụ thể hơn, ví dụ “ảnh hạt cà phê rang trên nền sáng”.")
+    history.append({"role": "assistant", "text": reply, "photos": found})
+    del history[:-40]
+    CHATS.save(session_id)
+    await broadcast(session_id, {"type": "chat", "role": "assistant", "text": reply, "intent": "ask", "web": True, "photos": found,
+                                 "picked": [x["url"] for x in photo_search.PhotoPicks(WORKSPACES, session_id).list()]})
+
+
+async def pick_photos(session_id: str, urls: list) -> None:
+    """The photos the user chose among those shown in this session's chat; anything else is ignored."""
+    shown = {x["url"]: x for line in CHATS[session_id] for x in line.get("photos") or []}
+    rows = photo_search.PhotoPicks(WORKSPACES, session_id).save([shown[u] for u in urls if isinstance(u, str) and u in shown])
+    snap = await runner.snapshot(session_id)
+    later = "ở lần dựng tiếp theo" if snap["pipeline"].step.value in ("B1", "B2", "B3", "B4", "B5", "B6", "B7") or not snap["pipeline"].preview_url \
+        else "khi bạn bấm Tinh chỉnh trang này và gửi góp ý (ví dụ “dùng ảnh đã chọn”)"
+    text = f"Đã lưu {len(rows)} ảnh bạn chọn; trang dùng chúng {later}." if rows else "Đã bỏ chọn ảnh; trang dùng ảnh tự tìm như trước."
+    CHATS[session_id].append({"role": "assistant", "text": text})
+    CHATS.save(session_id)
+    await broadcast(session_id, {"type": "chat", "role": "assistant", "text": text, "picked": [x["url"] for x in rows]})
 
 
 async def browser_choice(session_id: str, value: dict) -> None:
@@ -736,6 +768,8 @@ async def handle_payload(session_id: str, ws: WebSocket, payload: dict) -> None:
             await resume(session_id, "creative" if kind == "creative_prompt" else "clone")
     if kind in ("creative_prompt", "chat"):
         await chat(session_id, ws, str(payload.get("text") or ""), web=payload.get("web") is True)
+    elif kind == "photos":
+        await pick_photos(session_id, list(payload.get("urls") or [])[:20])
     elif kind in ("clone_source", "answer"):
         await resume(session_id, payload.get("value"))
     else:
@@ -783,12 +817,15 @@ async def session_ws(ws: WebSocket, session_id: str) -> None:
             await restore_clone(session_id)
             snap = await runner.start(session_id)  # inside: the tab may close at once
         for line in CHATS[session_id]:  # a reopened tab or a restarted backend: the conversation so far
-            await ws.send_json({"type": "chat", "role": line["role"], "text": line["text"], "replay": True})
+            await ws.send_json({"type": "chat", "role": line["role"], "text": line["text"], "replay": True,
+                                **({"photos": line["photos"]} if line.get("photos") else {}), **({"web": True} if line.get("web") else {})})
+        if picks := photo_search.PhotoPicks(WORKSPACES, session_id).list():
+            await ws.send_json({"type": "chat", "role": "assistant", "text": "", "replay": True, "picked": [x["url"] for x in picks]})
         await ws.send_json(to_message(snap))
         await restore(session_id, snap)
         while True:
             msg = await ws.receive_json()
-            if msg.get("type") not in ("answer", "chat", "submission", "creative_prompt", "clone_source"):
+            if msg.get("type") not in ("answer", "chat", "submission", "creative_prompt", "clone_source", "photos"):
                 await ws.send_json({"type": "error", "message": f"Unknown message type {msg.get('type')!r}"})
                 continue
             try:

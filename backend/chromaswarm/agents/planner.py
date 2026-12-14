@@ -262,6 +262,8 @@ def base_page_sections(state: PipelineState) -> list[Section]:
         sections = grounded(sections, state)
     if state.selected_page in ("landing", "home"):  # the named layout style, if the user chose one
         sections = restyle(sections, state.pillars.layout_style, keep_order=listed and first_page, swaps=BRIEF_SECTIONS)
+        if not (listed and first_page) and state.mode != "clone":  # Creative only (agents/page_needs.py)
+            sections = page_needs.complete(sections, state)
     # A Three.js scene behind an open hero: asked for in the prompt, or the precision-tech theme.
     hero = next((s for s in sections if s.id == "hero" and s.structure in SCENE_HEROES), None)
     if hero and "3D scene" not in (hero.effect or "") and (wants_3d(state.raw_prompt or "") or theme is Theme.PRECISION_TECH):
@@ -593,3 +595,8 @@ def render_plan_md(state: PipelineState, spec: DesignSpec) -> str:
                   f"- [ ] Ảnh/tài nguyên: {d['imagery']}",
                   "- [ ] B11 đối chiếu ảnh render với hướng đã duyệt; điểm QA và điểm thẩm mỹ được báo riêng.", ""]
     return "\n".join(lines)
+
+
+# Creative-only sections (work list, pricing) and the page-completeness step live in agents/page_needs.py,
+# which registers its sections into BRIEF_SECTIONS on import.
+from chromaswarm.agents import page_needs  # noqa: E402,F401

@@ -7,18 +7,17 @@ Every default is marked in PRODUCT.md as sample content to replace at B12.
 
 from __future__ import annotations
 
-import json
 import re
 
 from pydantic import BaseModel
 
 from chromaswarm.agents.consultant import extract_cta, project_title
-from chromaswarm.developer.i18n import CLONE_PLACEHOLDERS_EN, copy_en, page_lang
+from chromaswarm.developer.i18n import copy_en, page_lang
 from chromaswarm.developer.industry import pack_for as industry_pack
 from chromaswarm.developer.order import OrderSpec, order_spec
 from chromaswarm.developer.photo_bot import credit_line
 from chromaswarm.developer.photos import stock_photos
-from chromaswarm.developer.real_content import RealContent, plain_subhead, true_facts, unbacked
+from chromaswarm.developer.real_content import RealContent
 from chromaswarm.developer.uploads import own_files, public_path, shared_photos
 from chromaswarm.state_machine.pipeline_state import Domain, PipelineState
 
@@ -242,62 +241,6 @@ for _pool in (HEADLINE, SUBHEAD, CLOSING):
 _SLOGAN = re.compile(r"^\s*(?:slogan|thông điệp|tagline)\s*[:\-]\s*(.+)$", re.I)
 
 
-# A brand comes after a word that introduces it ("tên", "tiệm", "quán cà phê", "khách sạn"…) as a run of
-# capitalised words, and ends at the first lowercase word: "tiệm nail Hồng Nhung quận 7" -> "Hồng Nhung",
-# "mở tiệm bánh tên Bếp Nhà Mây ở Đà Nẵng" -> "Bếp Nhà Mây". Never the whole sentence, never cut short.
-_INTRO = re.compile(r"(?<!\w)(?:tên(?:\s+là)?|thương hiệu|nhãn hiệu|brand|tiệm|quán|cửa hàng|shop|salon|spa|studio|"
-                    r"công ty|nhà hàng|khách sạn|homestay|resort|villa|phòng khám|nha khoa|trung tâm|thẩm mỹ viện|"
-                    r"cafe|café|tiệm bánh|thương hiệu riêng)(?!\w)", re.I)
-_QUOTED = re.compile(r"(?:tên|thương hiệu|brand)\s+(?:là\s+)?[“\"']([^”\"']{2,40})[”\"']", re.I)
-_STOPS = {"ở", "tại", "muốn", "bán", "cho", "để", "với", "và", "quận", "phường", "huyện", "tp", "thành", "chuyên",
-          "của", "gần", "trên", "dành", "cần", "mới", "có", "đang", "web", "website", "trang", "làm", "mở", "khu"}
-PLACES = {"hà nội", "sài gòn", "đà nẵng", "đà lạt", "huế", "hội an", "nha trang", "phú quốc", "vũng tàu", "cần thơ",
-          "hải phòng", "tp hcm", "tphcm", "hồ chí minh", "quảng ninh", "hạ long", "sa pa", "sapa", "quy nhơn", "biên hòa"}
-CAMEL = re.compile(r"\b([A-Z][a-z]+[A-Z][A-Za-z]+|[A-Z]{2,}[a-z][A-Za-z]*)\b")
-
-
-def _capital_run(rest: str) -> str | None:
-    words, lower_skipped = [], 0
-    for raw in rest.split():
-        w = raw.strip(",.;:!?()“”\"'")
-        if not w:
-            break
-        if re.fullmatch(r"[QP]\d{1,2}", w):  # "Q3", "P7": a district, not part of the name
-            break
-        if w[:1].isupper() or (words and w[:1].isdigit()):
-            words.append(w)
-            if raw[-1:] in ",.;:!?)”\"'" or len(words) == 6:
-                break
-            continue
-        if words or w.lower() in _STOPS or lower_skipped == 3:
-            break
-        lower_skipped += 1  # "tiệm *bánh* tên …", "quán *cà phê* …": what it is, before its name
-    name = " ".join(words)
-    return name if words and name.lower() not in PLACES and len(name) <= 48 else None
-
-
-def named_brand(prompt: str) -> str | None:
-    """The brand the prompt names ("tên Mộc Trà", "quán cà phê Gác Nhỏ", "StockPilot"), whole and exact;
-    None when it names none (the B4 form or the brief gives it then)."""
-    text = prompt or ""
-    if m := _QUOTED.search(text):
-        return m.group(1).strip()
-    for m in _INTRO.finditer(text):
-        if name := _capital_run(text[m.end():]):
-            # "Tiệm Bánh Nhà Bơ": the capitalised intro word belongs to the name
-            intro = m.group(0)
-            return f"{intro} {name}" if intro[:1].isupper() and " " not in intro.strip() and intro.lower() != "tên" else name
-    if m := CAMEL.search(text):
-        return m.group(1)
-    return None
-
-
-def site_name(state: PipelineState) -> str:
-    """The name of the site for the tab title, DESIGN.md and PRODUCT.md: the brand the user gave (brief,
-    B4 form, prompt), else a short title of the project — never the opening of the prompt cut mid-sentence."""
-    return ((state.brief or {}).get("brand") or (state.real_content or {}).get("brand")
-            or named_brand(state.raw_prompt or "") or project_title(state.raw_prompt or "Dự án", limit=40).rstrip("…"))
-
 
 def _brand(title: str) -> str:
     """'Web bán đồ nội thất gỗ sồi tối giản' -> 'Nội thất gỗ sồi tối giản'."""
@@ -467,7 +410,7 @@ def build_copy(state: PipelineState) -> PageCopy:
     def tidy(i: Item) -> Item:  # one price format; a note starts with a capital ("đặt trước 1 ngày" as typed)
         return i.model_copy(update={"price": format_price(i.price), "note": i.note[:1].upper() + i.note[1:]})
     copy = copy.model_copy(update={"items": [tidy(i) for i in copy.items], "cards": [tidy(i) for i in copy.cards]})
-    copy = item_photos(state, copy)
+    copy = _creative.item_photos(state, copy)
     real = state.real_content or {}
     # The main button opens a real order / booking / contact form, built from the page's own list
     # and the contact line the owner typed (its phone / Zalo / email become the fallback channels).
@@ -509,7 +452,7 @@ def _build_copy(state: PipelineState) -> PageCopy:
     # What the business sells (bakery, nail salon…) picks the samples within the domain (developer/industry.py)
     pk = industry_pack(state) or {}
     title = project_title(state.raw_prompt or "Dự án", limit=40).rstrip("…")
-    brand = named_brand(state.raw_prompt or "") or _brand(title)
+    brand = _creative.named_brand(state.raw_prompt or "") or _brand(title)
     cta = extract_cta(state.pillars.scope or "") or "Liên hệ ngay"
     cta = cta[:1].upper() + cta[1:]
     slogan = next((m.group(1).strip() for a in state.assets if (m := _SLOGAN.match(a.path_or_text))), None)
@@ -537,11 +480,12 @@ def _build_copy(state: PipelineState) -> PageCopy:
                                 ("Thông tin", "Thành phần, kích cỡ và cách bảo quản."),
                                 ("Giao hàng", "Thời gian giao, phí vận chuyển và đổi hàng.")],
     )
+    copy = _creative.pack_preview(copy, pk, state)
     if state.brief:
-        copy = apply_brief(copy, state.brief, state.pillars.scope or "", state)
+        copy = _creative.apply_brief(copy, state.brief, state.pillars.scope or "", state)
     real = RealContent.model_validate(state.real_content) if state.real_content else None
     if real and state.selected_page != "clone":
-        copy = apply_real(copy, real)
+        copy = _creative.apply_real(copy, real)
     lang = page_lang(state)
     if lang != "vi":  # a Clone keeps its reference's language: sample copy in that language
         en = copy_en(state.domain, brand)
@@ -563,29 +507,20 @@ def _build_copy(state: PipelineState) -> PageCopy:
         copy = copy.model_copy(update={"images": own})
     elif state.page_photos:  # found and checked by eye by the photo bot for this brief
         pool = [public_path(x["url"]) if x["url"].startswith("uploads/") else x["url"] for x in state.page_photos]
-        copy = copy.model_copy(update={"images": lead_photo(pool, f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)})
+        copy = copy.model_copy(update={"images": _creative.lead_photo(pool, f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)})
     elif not is_clone and (photos := stock_photos(f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}", state.domain)):
         copy = copy.model_copy(update={"images": photos})
     if state.page_copy and lang == "vi":  # written (in Vietnamese) by the LLM copywriter and validated there
-        copy = apply_written_copy(copy, state.page_copy)
+        copy = _creative.apply_written_copy(copy, state.page_copy)
         if real and state.selected_page != "clone":  # the user's own list, numbers and words always win
-            copy = apply_real(copy, real, written=True)
+            copy = _creative.apply_real(copy, real, written=True)
     copy = with_attachment_media(copy, state.attachments)
+    copy = _creative.chosen_photos_first(copy, state, own)  # Creative: photos the user picked in the chat
     # the licence of a Creative Commons photo asks for its author: last, so no rewritten copy can drop it
     shown = {str(u).split("?")[0] for u in [*copy.images, *(i.image for i in copy.items if i.image)]}
-    credit = credit_line([x for x in [*(state.page_photos or []), *(state.item_photos or {}).values()] if str(x.get("url", "")).split("?")[0] in shown])
+    credit = credit_line([x for x in [*state.chosen_photos, *(state.page_photos or []), *(state.item_photos or {}).values()] if str(x.get("url", "")).split("?")[0] in shown])
     return copy.model_copy(update={"footer_line": f"{copy.footer_line} {credit}".strip()}) if credit else copy
 
-
-def lead_photo(pool: list[str], text: str, domain) -> list[str]:
-    """The opening photo shows what the business does when one of its trade's scenes does (a roastery: its roaster)."""
-    from chromaswarm.developer.photos import CDN, HEROES, topic_of
-    topic = topic_of(text, domain)
-    for words, pid in HEROES.get(topic or "", []):
-        if words.search(text):
-            lead = next((u for u in pool if pid in u), f"{CDN}{pid}?auto=format&fit=crop&q=80")
-            return [lead, *[u for u in pool if u != lead]]
-    return pool
 
 
 def with_attachment_media(copy: PageCopy, attachments: list[dict]) -> PageCopy:
@@ -600,164 +535,6 @@ def with_attachment_media(copy: PageCopy, attachments: list[dict]) -> PageCopy:
         update["videos"] = media["video"]
     return copy.model_copy(update=update)
 
-
-def item_photos(state: PipelineState, copy: PageCopy) -> PageCopy:
-    """Curated stock photos go to the items they show (photos.item_photos), not by position: a page about
-    sourdough never shows cupcakes on the sourdough card, and the hero photo is not repeated on a card.
-    The user's own photos and the photo bot's (checked by eye for this brief) are left as they are."""
-    if not copy.items or state.selected_page == "clone":
-        return copy
-    from chromaswarm.developer.photos import CDN, item_photos as photos_for, topic_ids, topic_of
-    brand = copy.brand
-    text = f"{state.raw_prompt or ''} {brand} {state.pillars.scope or ''}"
-    topic = topic_of(text, state.domain)
-    curated = photos_for(topic, [i.name for i in copy.items], text) if topic else []
-    stock = bool(topic and copy.images and copy.images[0].startswith(f"{CDN}{topic_ids(topic, text)[0]}"))
-    pics = curated if stock or curated and state.item_photos is not None else [""] * len(copy.items)
-    # photos found for single items (photo_bot.for_items, checked by eye for that item's name)
-    found = state.item_photos or {}
-    # (a curated photo of that very subject, checked by a person, comes first)
-    pics = [pic if pic not in ("", "-") else found.get(i.name, {}).get("url") or pic for i, pic in zip(copy.items, pics)]
-    if not stock:
-        if state.item_photos is not None:
-            # every item was searched by name: one without a photo of its own gets the trade's photo of that subject,
-            # else the drawn placeholder, never whichever photo comes next in the pool
-            pics = [pic or "-" for pic in pics]
-        if not any(pics):
-            return copy
-        items = [i if i.image or not pic else i.model_copy(update={"image": pic}) for i, pic in zip(copy.items, pics)]
-        by_name = {i.name: i.image for i in items}
-        shown = {(i.image or "").split("?")[0] for i in items}
-        return copy.model_copy(update={"items": items, "cards": [c if c.image or not by_name.get(c.name) else c.model_copy(update={"image": by_name[c.name]}) for c in copy.cards],
-                                       **({"spare_images": story_photos(copy, topic, text, shown | {copy.images[0].split("?")[0]} if copy.images else shown,
-                                                                                    [u for u in copy.images[1:] if u.split("?")[0] not in shown])} if state.item_photos is not None else {})})
-    items = [i if i.image else i.model_copy(update={"image": pic}) for i, pic in zip(copy.items, pics)]
-    by_name = {i.name: i.image for i in items}
-    cards = [c if c.image or c.name not in by_name else c.model_copy(update={"image": by_name[c.name]}) for c in copy.cards]
-    used = {u.split("?")[0] for u in [copy.images[0], *pics]}
-    # a story row never shows what a card's name belongs to ("cold brew" beside "Rang theo đơn"): only scenes are spare
-    spare = story_photos(copy, topic, text, used, [u for u in copy.images[1:] if u.split("?")[0] not in used])
-    return copy.model_copy(update={"items": items, "cards": cards, "spare_images": spare})
-
-
-def story_photos(copy: PageCopy, topic: str | None, text: str, used: set[str], spare: list[str]) -> list[str]:
-    """The story's photos, those of what it tells first ("Rang theo đơn" → the roaster at work)."""
-    from chromaswarm.developer.photos import CDN, HEROES, SUBJECTS
-    told = " ".join(f"{t} {x}" for t, x in copy.story).lower()
-    scenes = [pid for words, pid in HEROES.get(topic or "", []) if words.search(text)]
-    if not scenes:
-        return spare
-    more = [f"{CDN}{pid}?auto=format&fit=crop&q=80" for pid in SUBJECTS if pid not in scenes
-            and SUBJECTS[pid] and SUBJECTS[pid] == SUBJECTS[scenes[0]] and any(re.search(rf"\b{re.escape(w)}\b", told) for w in SUBJECTS[pid])]
-    lead = [u for u in more if u.split("?")[0] not in used]
-    return [*lead, *[u for u in spare if u.split("?")[0] not in {x.split("?")[0] for x in lead}]]
-
-
-def guess_category(name: str, categories: list[str]) -> str:
-    """The category an item's own name says it is in ("Bánh kem bắp" -> "Bánh kem"); "" when it does not say.
-    Never a category handed out in turn: a filter would then show a croissant under "Bánh kem"."""
-    low = name.lower()
-    hits = [c for c in categories if c and c.lower() in low]
-    return max(hits, key=len) if hits else ""
-
-
-def apply_real(copy: PageCopy, real: RealContent, written: bool = False) -> PageCopy:
-    """The business's real content (B4 form) in place of the samples; empty fields keep the samples.
-
-    `written`: applied again over the copywriter's text, which was given the same facts — only what
-    must stay exactly as the user typed it (their list, numbers, customers' words, answers, contact)."""
-    up: dict = {}
-    if real.items:
-        items = [Item(name=i.name, price=i.price, note=i.note, image=public_path(i.image) if i.image else "",
-                      category=guess_category(i.name, copy.categories))
-                 for i in real.items]
-        up["items"] = items
-        up["cards"] = items[:max(len(copy.cards), 3)]  # the owner's list, never sample features beside it
-    if real.given():  # no sample number beside the owner's own: what they did not say is not shown
-        up["facts"] = true_facts(real)
-    if real.reviews:
-        up["quotes"] = [(q, who or "Khách hàng") for q, who in real.reviews]
-    if real.faqs:
-        up["faqs"] = list(real.faqs)  # a sample question would come with a made-up answer
-    if real.policy:
-        up["faqs"] = [*up.get("faqs", []), *[p for p in real.policy if p[0] not in {q for q, _ in real.faqs}]]
-    if real.contact:
-        up["contact"] = real.contact  # shown as its own lines in the footer, never run into the © line
-    if not written and real.given() and copy.lang == "vi":
-        mine = " ".join([json.dumps(real.model_dump(), ensure_ascii=False)])
-        if real.offer and len(real.offer) <= 64 and copy.headline in HEADLINE.values():
-            up["headline"] = real.offer[:1].upper() + real.offer[1:].rstrip(".")  # no trade's own headline: what they said they do
-        elif unbacked(copy.headline, mine):
-            up["headline"] = f"{copy.cta} tại {copy.brand}"
-        if unbacked(copy.closing, mine):
-            up["closing"] = f"{copy.cta} tại {copy.brand}."
-        if not real.offer and (line := plain_subhead(real)):
-            up["subhead"] = line
-        elif unbacked(copy.subhead, mine):
-            up["subhead"] = f"{copy.brand}."
-    if not written:
-        if real.offer and "headline" in up and up["headline"].lower().startswith(real.offer.lower().rstrip(".")):
-            up["subhead"] = ". ".join(t for t, _ in real.different[:3]) + "." if real.different else plain_subhead(real) or copy.subhead
-        elif real.offer:
-            up["subhead"] = real.offer[:1].upper() + real.offer[1:]
-        if real.different:
-            up["story"] = [(t, b) for t, b in real.different]
-            up["usp"] = [t for t, _ in real.different][:4]
-    return copy.model_copy(update=up)
-
-
-def apply_brief(copy: PageCopy, brief: dict, scope: str, state: PipelineState | None = None) -> PageCopy:
-    """What the user's brief states in their own words replaces the sample copy."""
-    up: dict = {}
-    if brief.get("brand"):
-        up["brand"] = brief["brand"]
-        up["footer_line"] = f"© {brief['brand']}. Bảo lưu mọi quyền."
-    if brief.get("primary_cta") and not extract_cta(scope):
-        up["cta"] = brief["primary_cta"]
-    if brief.get("secondary_cta"):
-        up["cta_secondary"] = brief["secondary_cta"]
-    cats = [c for c in brief.get("categories") or [] if c.strip().lower() not in ("tất cả", "all")]
-    items = list(copy.items)
-    if brief.get("products"):
-        items = [it.model_copy(update={"name": n}) for it, n in zip(items, brief["products"])] + items[len(brief["products"]):]
-    if cats:
-        up["categories"] = cats
-        items = [it.model_copy(update={"category": cats[i % len(cats)]}) for i, it in enumerate(items)]
-    up["items"] = items
-    if copy.cards and [c.name for c in copy.cards] == [i.name for i in copy.items[:len(copy.cards)]]:
-        up["cards"] = items[:len(copy.cards)]
-    if brief.get("nav"):
-        up["nav"] = brief["nav"]
-        if state is not None:  # real pages first, then the user's menu words that lead somewhere
-            up["nav_links"] = nav_links(state, brief["nav"])
-    if brief.get("usp"):
-        up["usp"] = brief["usp"]
-        up["announcement"] = " · ".join(brief["usp"][:2])
-    if brief.get("quiz_options"):
-        up["quiz_options"] = brief["quiz_options"]
-    return copy.model_copy(update=up)
-
-
-def apply_written_copy(copy: PageCopy, written: dict) -> PageCopy:
-    """Overlay validated copywriter output on the rule-based copy (prices and facts stay the rules')."""
-    updates: dict = {k: written[k] for k in ("eyebrow", "headline", "subhead", "closing", "announcement")
-                     if written.get(k)}
-    if written.get("brand"):
-        updates["brand"] = written["brand"]
-        updates["footer_line"] = f"© {written['brand']}. Bảo lưu mọi quyền."
-    for pool in ("story", "faqs"):
-        if written.get(pool):
-            updates[pool] = [tuple(x) for x in written[pool]]
-    if pv := written.get("preview"):
-        updates.update(preview_nav=pv["nav"], preview_figures=[tuple(x) for x in pv["figures"]],
-                       preview_rows=[tuple(x) for x in pv["rows"]])
-    if written.get("categories"):
-        updates["categories"] = written["categories"]
-    for pool in ("items", "cards"):
-        if written.get(pool):
-            base = getattr(copy, pool)
-            updates[pool] = [b.model_copy(update={"name": n, "note": t}) for b, (n, t) in zip(base, written[pool])]
-    return copy.model_copy(update=updates)
 
 
 # Neutral meta for sample list rows (posts with dates): replaced by the real list at handover.
@@ -830,3 +607,7 @@ def copy_for(structure: str, earlier: list[str], copy: PageCopy) -> PageCopy:
             # so a repeated section at least shows a different order instead of an identical copy.
             updates[pool] = _rot(values, offset + offset // len(values))
     return copy.model_copy(update=updates) if updates else copy
+
+
+# Creative-only copy lives in its own module (developer/creative_copy.py); imported last because it builds on this one.
+from chromaswarm.developer import creative_copy as _creative  # noqa: E402

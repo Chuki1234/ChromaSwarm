@@ -21,7 +21,8 @@ from pydantic import BaseModel
 from chromaswarm.agents.planner import Section
 from chromaswarm.clone.fonts import google_css_url
 from chromaswarm.developer.i18n import localize_code, localize_value
-from chromaswarm.developer.content import PageCopy, guess_category
+from chromaswarm.developer.content import PageCopy
+from chromaswarm.developer.creative_copy import guess_category
 from chromaswarm.developer.controls import CONTROLS_CSS, CONTROLS_TSX
 from chromaswarm.developer.icons import ICON_CSS, distinct, icon_tsx, meaning, paths
 from chromaswarm.developer.layouts import layout_css
@@ -906,60 +907,6 @@ def _footer(s: Section, c: PageCopy) -> str:
                       body='  const [email, setEmail] = useState("");\n  const [state, setState] = useState<"idle" | "sending" | "ok" | "error" | "failed">("idle");\n')
 
 
-def _hero_overlay(s: Section, c: PageCopy) -> str:
-    """Full-bleed photo, dark scrim, copy on the photo (MODERN_UI_REFERENCES: Chamberlain, Marou)."""
-    mcp = ' data-swarm-mcp="2d-css"' if s.effect or s.motion else ""
-    jsx = f'''<section data-swarm-section="{s.id}"{mcp} className="s-hero-overlay">
-      <Art label={{{_js(c.brand, "image_alt")}}} ratio="auto" sizes="100vw" />
-      <div className="hero-scrim" aria-hidden />
-      <div className="container hero-overlay-copy"><div className="hero-copy-panel">
-        <p className="eyebrow on-photo">{{{_js(c.eyebrow or c.brand)}}}</p>
-        <h1 className="t-display on-photo">{{{_js(c.headline)}}}</h1>
-        <p className="t-lead on-photo">{{{_js(c.subhead)}}}</p>
-        <div className="row">
-          <button type="button" className="btn btn-inverse" data-swarm-id="cta-primary" data-swarm-role="button"
-            onClick={{() => openOrder()}}>{{{_js(c.cta)}}}</button>
-          <a href="{c.more_href}" className="link-arrow on-photo" data-swarm-id="cta-secondary" data-swarm-role="link">{c.cta_secondary} <span aria-hidden>→</span></a>
-        </div>
-      </div></div>
-    </section>'''
-    return _component(s, jsx, client=True)
-
-
-def _hero_editorial(s: Section, c: PageCopy) -> str:
-    """Very large headline across the page, copy + actions in a row, wide photo below (Linear)."""
-    inner = f'''        <div className="hero-editorial">
-          <p className="eyebrow">{{{_js(c.eyebrow or c.brand)}}}</p>
-          <h1 className="t-display t-display-wide">{{{_js(c.headline)}}}</h1>
-          <div className="hero-editorial-row">
-            <p className="t-lead">{{{_js(c.subhead)}}}</p>
-            <div className="row">
-              <button type="button" className="btn btn-primary" data-swarm-id="cta-primary" data-swarm-role="button"
-                onClick={{() => openOrder()}}>{{{_js(c.cta)}}}</button>
-              <a href="{c.more_href}" className="link-arrow" data-swarm-id="cta-secondary" data-swarm-role="link">{c.cta_secondary} <span aria-hidden>→</span></a>
-            </div>
-          </div>
-          <Art label={{{_js(c.brand, "image_alt")}}} ratio="21 / 9" sizes="100vw" />
-        </div>'''
-    return _component(s, _root(s, "s-hero-editorial", inner), client=True)
-
-
-def _hero_centered(s: Section, c: PageCopy) -> str:
-    """Centred short copy above one large product photo on a quiet panel (Apple product pages)."""
-    inner = f'''        <div className="hero-centered">
-          <p className="eyebrow">{{{_js(c.eyebrow or c.brand)}}}</p>
-          <h1 className="t-display">{{{_js(c.headline)}}}</h1>
-          <p className="t-lead">{{{_js(c.subhead)}}}</p>
-          <div className="row center">
-            <button type="button" className="btn btn-primary" data-swarm-id="cta-primary" data-swarm-role="button"
-              onClick={{() => openOrder()}}>{{{_js(c.cta)}}}</button>
-            <a href="{c.more_href}" className="link-arrow" data-swarm-id="cta-secondary" data-swarm-role="link">{c.cta_secondary} <span aria-hidden>→</span></a>
-          </div>
-          <div className="hero-panel">{_hero_visual(c, 'ratio="16 / 9" sizes="(min-width: 1024px) 80vw, 100vw"')}</div>
-        </div>'''
-    return _component(s, _root(s, "s-hero-centered", inner), client=True)
-
-
 def _full_image(s: Section, c: PageCopy) -> str:
     # Headline first (readable above the fold), the wide product visual right under it.
     inner = f'''        <div className="hero-image">
@@ -991,7 +938,7 @@ def _scroller(s: Section, c: PageCopy) -> str:
         </div>'''
     # a category with items opens the catalog filtered to it; one without opens the whole catalog
     filled = [cat for cat in c.categories if any((i.category or guess_category(i.name, c.categories)) == cat for i in c.items)]
-    return _component(s, _root(s, "s-scroller", inner), prelude=f"\nconst CATS = {_js(c.categories)};\nconst FILLED = {_js(filled)};\n")
+    return _component(s, _root(s, "s-scroller", inner), prelude=f"\nconst CATS = {_js(c.categories)};\nconst FILLED: string[] = {_js(filled)};  // typed: an empty list would be never[] and fail next build\n")
 
 
 def _grid4(s: Section, c: PageCopy) -> str:
@@ -1064,51 +1011,6 @@ def _announcement(s: Section, c: PageCopy) -> str:
     return _component(s, jsx, client=True, body="  const [open, setOpen] = useState(true);\n")
 
 
-def _usp(s: Section, c: PageCopy) -> str:
-    points = c.usp or [f for _, f in c.facts][:4]
-    inner = '''        <ul className="usp">
-          {POINTS.map((p) => (
-            <li key={p} className="usp-item">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden><path d="m4.5 10.5 3.5 3.5 7.5-8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              <span className="t-body">{p}</span>
-            </li>
-          ))}
-        </ul>'''
-    return _component(s, _root(s, "s-usp", inner), prelude=f"\nconst POINTS = {_js(points)};\n")
-
-
-def _picker(s: Section, c: PageCopy) -> str:
-    """Pick one option (skin type, need...) -> three recommended products appear beside it."""
-    options = c.quiz_options or [cat for cat in c.categories[:3]] or ["Lựa chọn 1", "Lựa chọn 2", "Lựa chọn 3"]
-    items = [i.model_dump() for i in c.items]
-    inner = '''        <div className="picker">
-          <div className="stack">
-            <div className="section-head"><p className="eyebrow">Gợi ý cho riêng bạn</p><h2 className="t-h2">Chọn nhu cầu của bạn, chúng tôi gợi ý bộ sản phẩm phù hợp</h2></div>
-            <div className="picker-options" role="radiogroup" aria-label="Chọn nhu cầu">
-              {OPTIONS.map((o, i) => (
-                <button key={o} type="button" role="radio" aria-checked={pick === i} className={`tab${pick === i ? " is-active" : ""}`}
-                  data-swarm-id={`quiz-option-${i + 1}`} data-swarm-role="tab" onClick={() => setPick(i)}>{o}</button>
-              ))}
-            </div>
-          </div>
-          <div className="picker-result" aria-live="polite">
-            {[0, 1, 2].map((k) => {
-              const it = ITEMS[(pick + k) % ITEMS.length];
-              return (
-                <article key={`${pick}-${k}`} className="product picker-card">
-                  <Art label={it.name} src={it.image} ratio="1 / 1" tone={pick * 3 + k + 1} sizes="(min-width: 1024px) 16vw, 33vw" />
-                  <h3 className="t-body picker-name">{it.name}</h3>
-                  <span className="t-caption muted price">{it.price}</span>
-                </article>
-              );
-            })}
-          </div>
-        </div>'''
-    return _component(s, _root(s, "s-picker", inner), client=True,
-                      prelude=f"\nconst OPTIONS = {_js(options)};\nconst ITEMS = {_js(items)};\n",
-                      body="  const [pick, setPick] = useState(0);\n")
-
-
 def _split_story(s: Section, c: PageCopy) -> str:
     title, text = c.story[0]
     inner = f'''        <div className="split split-5-7">
@@ -1137,22 +1039,6 @@ def _auth(s: Section, c: PageCopy) -> str:
     return _component(s, _root(s, "s-auth", inner), client=True,
                       body='  const [email, setEmail] = useState("");\n  const [pw, setPw] = useState("");\n'
                            '  const [show, setShow] = useState(false);\n  const [error, setError] = useState("");\n')
-
-
-def _title_count(s: Section, c: PageCopy) -> str:
-    inner = f'''        <div className="row between">
-          <h1 className="t-h1">Tất cả sản phẩm <span className="t-body muted">{len(c.items)} sản phẩm</span></h1>
-          <div className="row t-body sort"><Select id="sort-select" label="Sắp xếp" value={{sort}} options={{SORTS}} onChange={{(v) => {{
-            setSort(v);
-            const u = new URL(window.location.href); u.searchParams.set("xep", v);
-            window.history.replaceState(null, "", u);  // the grid (its own section) reads it
-            window.dispatchEvent(new Event("catalog:change"));
-          }}}} /></div>
-        </div>'''
-    return _component(s, _root(s, "s-title", inner), client=True,
-                      prelude='\nconst SORTS = [{ value: "new", label: "Mới nhất" }, { value: "asc", label: "Giá tăng dần" }, { value: "desc", label: "Giá giảm dần" }];\n', body='  const [sort, setSort] = useState("new");\n'
-                      '  useEffect(() => {\n    const x = new URLSearchParams(window.location.search).get("xep");\n'
-                      '    if (x === "asc" || x === "desc") setSort(x);\n  }, []);\n')
 
 
 def _sidebar_grid(s: Section, c: PageCopy) -> str:
@@ -1200,18 +1086,6 @@ def _sidebar_grid(s: Section, c: PageCopy) -> str:
                            '  }, []);\n')
 
 
-def _load_more(s: Section, c: PageCopy) -> str:
-    inner = '''        <div className="row center">
-          <p className="t-body muted" aria-live="polite">Đang hiển thị {Math.min(shown, TOTAL)} / {TOTAL} sản phẩm</p>
-          {shown < TOTAL && <button type="button" className="btn btn-ghost" data-swarm-id="load-more" data-swarm-role="button" onClick={() => {
-            const next = shown + 8; setShown(next);
-            window.dispatchEvent(new CustomEvent("catalog:more", { detail: next }));  // the grid is its own section
-          }}>Hiện thêm sản phẩm</button>}
-        </div>'''
-    return _component(s, _root(s, "s-more", inner), client=True, body="  const [shown, setShown] = useState(8);\n",
-                      prelude=f"\nconst TOTAL = {len(c.items)};\n")
-
-
 def _tabs(s: Section, c: PageCopy) -> str:
     rid = s.interactive[0].id if s.interactive else "tab"
     inner = f'''        <div role="tablist" className="tabs">
@@ -1223,50 +1097,6 @@ def _tabs(s: Section, c: PageCopy) -> str:
         <p role="tabpanel" className="t-body tab-panel">{{TABS[tab][1]}}</p>'''
     return _component(s, _root(s, "s-tabs", inner), client=True, prelude=f"\nconst TABS = {_js(c.tabs)};\n",
                       body="  const [tab, setTab] = useState(0);\n")
-
-
-def _pdp_main(s: Section, c: PageCopy) -> str:
-    # Every item of the list; a product card links here as ?sp=<name> and that one is shown (first by default).
-    items = [{"name": i.name, "price": i.price, "note": i.note, "image": i.image, "amount": _amount(i.price) if c.shop else None}
-             for i in c.items[:12]]
-    inner = '''        <div className="split split-7-5">
-          <div className="stack">
-            <Art label={it.name} src={img === 0 ? it.image : undefined} tone={img} />
-            <div className="row">
-              {[0, 1, 2].map((i) => (
-                <button key={i} type="button" className={img === i ? "thumb is-active" : "thumb"} aria-label={`Ảnh ${i + 1}`}
-                  data-swarm-id={`gallery-thumb-${i + 1}`} data-swarm-role="button" onClick={() => setImg(i)}><Art label="" src={i === 0 ? it.image : undefined} ratio="1 / 1" tone={i} /></button>
-              ))}
-            </div>
-          </div>
-          <div className="stack">
-            <h1 className="t-h1">{it.name}</h1>
-            <p className="t-h3">{it.price}</p>
-            {it.note && <p className="t-body muted">{it.note}</p>}
-            <div className="row" role="radiogroup" aria-label="Phân loại">
-              {["S", "M", "L"].map((v, i) => (
-                <button key={v} type="button" role="radio" aria-checked={variant === v} className={variant === v ? "filter is-active" : "filter"}
-                  data-swarm-id={`variant-picker-${i + 1}`} data-swarm-role="tab" onClick={() => setVariant(v)}>{v}</button>
-              ))}
-            </div>
-            {/* §6.4: the button is never disabled; a missing choice is explained instead */}
-            <p id="variant-msg" className="t-caption" role="status">{missing && !variant ? "Chọn phân loại trước khi thêm vào giỏ" : ""}</p>
-            <button type="button" className="btn btn-primary" data-swarm-id="add-to-cart" data-swarm-role="button"
-              aria-describedby="variant-msg" onClick={add}>{added ? "Đã thêm vào giỏ" : it.amount && ORDER.cart ? "Thêm vào giỏ" : CTA}</button>
-            {added && <a href={ORDER.cart} className="btn-link" data-swarm-id="pdp-view-cart" data-swarm-role="link">Xem giỏ hàng</a>}
-          </div>
-        </div>'''
-    return _component(s, _root(s, "s-pdp", inner), client=True,
-                      body='  const [pick, setPick] = useState(0);\n  const it = ITEMS[pick];\n'
-                           '  const [img, setImg] = useState(0);\n  const [variant, setVariant] = useState("");\n'
-                           '  const [added, setAdded] = useState(false);\n  const [missing, setMissing] = useState(false);\n'
-                           '  useEffect(() => {\n    const sp = new URLSearchParams(window.location.search).get("sp");\n'
-                           '    const n = ITEMS.findIndex((x) => x.name === sp);\n    if (n > 0) setPick(n);\n  }, []);\n'
-                           # the chosen variant goes into the cart (developer/cart.py), or the order form without a cart page
-                           '  const add = () => {\n    if (!variant) return setMissing(true);\n'
-                           '    if (!it.amount || !ORDER.cart) return openOrder(it.name);\n'
-                           '    addToCart({ name: `${it.name} · ${variant}`, price: it.amount, image: it.image });\n    setAdded(true);\n  };\n',
-                      prelude=f"\nconst ITEMS = {_js(items)};\nconst CTA = {_js(c.cta)};\n")
 
 
 def _showcase(s: Section, c: PageCopy) -> str:
@@ -1384,16 +1214,16 @@ def _uploaded_videos(s: Section, c: PageCopy) -> str:
     return _component(s, _root(s, "s-videos", inner), prelude=f"\nconst VIDEOS = {_js(c.videos, 'videos')};\n")
 
 
-BY_ID = {"site-header": _nav, "site-footer": _footer, "auth": _auth, "product-main": _pdp_main}
+BY_ID = {"site-header": _nav, "site-footer": _footer, "auth": _auth}  # + creative_sections.BY_ID
 BY_STRUCTURE = {
     "uploaded-videos": _uploaded_videos,
     "sticky-bar": _nav, "split-7-5": _hero_split, "inline-metrics": _metrics, "alternating-z": _z_rows,
     "bento": _bento, "accordion": _accordion, "full-bleed-band": _band, "footer-columns": _footer,
-    "full-bleed-image": _full_image, "hero-overlay": _hero_overlay,
-    "hero-editorial": _hero_editorial, "hero-centered": _hero_centered, "horizontal-scroller": _scroller, "grid-4": _grid4, "split-5-7": _split_story,
-    "title-with-count": _title_count, "sidebar-grid-4": _sidebar_grid, "inline-controls": _load_more, "tabs": _tabs,
+    "full-bleed-image": _full_image,
+    "horizontal-scroller": _scroller, "grid-4": _grid4, "split-5-7": _split_story,
+    "sidebar-grid-4": _sidebar_grid, "tabs": _tabs,
     "feature-showcase": _showcase, "testimonials": _testimonials, "text-cards": _text_cards,
-    "announcement-bar": _announcement, "usp-strip": _usp, "picker-recommend": _picker,
+    "announcement-bar": _announcement,
     "gallery": _gallery, "logo-strip": _logo_strip, "hero-text": _hero_text, "list-rows": _list_rows,
 }
 
@@ -1840,3 +1670,7 @@ from chromaswarm.developer.app_pages import RENDERERS as _APP_RENDERERS  # noqa:
 
 BY_STRUCTURE.update(_APP_RENDERERS)
 BASE_CSS += APP_CSS + SCENE_CSS + PREVIEW_CSS + ORDER_CSS + CONTROLS_CSS + CART_CSS + SITE_CSS + ICON_CSS
+
+# Templates only Creative builds (heroes, promises strip, picker, catalog header / load more, product page, work list):
+# developer/creative_sections.py registers them into BY_STRUCTURE / BY_ID and adds its CSS to BASE_CSS.
+from chromaswarm.developer import creative_sections  # noqa: E402,F401
