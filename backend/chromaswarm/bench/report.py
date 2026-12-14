@@ -74,6 +74,48 @@ def ranking(summary: dict[str, dict]) -> list[str]:
                   reverse=True)
 
 
+# (row key, label, digits, True when higher is better)
+INDEPENDENT = [("ssim_content_mean", "SSIM vùng có nội dung (TB 3 khổ)", 3, True), ("ssim_mean", "SSIM so với ảnh gốc (TB 3 khổ)", 3, True), ("ssim_1440", "SSIM 1440px", 3, True),
+               ("ssim_768", "SSIM 768px", 3, True), ("ssim_375", "SSIM 375px", 3, True),
+               ("ssim_blank_mean", "SSIM của trang trắng (mức sàn)", 3, None), ("axe_nodes", "axe-core: phần tử vi phạm", 1, False),
+               ("axe_serious", "axe-core: trong đó nghiêm trọng", 1, False), ("lh_performance", "Lighthouse hiệu năng", 1, True),
+               ("lh_accessibility", "Lighthouse trợ năng", 1, True), ("lh_best_practices", "Lighthouse best practices", 1, True)]
+
+
+def independent_table(rows: list[dict], models: list[str]) -> list[str]:
+    """Mean ± sd (n) of the measures that owe nothing to Chroma, over the runs that could be measured. A page
+    that never ran has SSIM 0 (it shows nothing); axe / Lighthouse of no page are left out, not counted as 0."""
+    by = {m: [r for r in rows if r["model"] == m] for m in models}
+
+    def values(model: str, key: str) -> list[float]:
+        out = []
+        for r in by[model]:
+            if r.get(key) is not None:
+                out.append(float(r[key]))
+            elif not r.get("compiled") and key.startswith("ssim") and key != "ssim_blank_mean":
+                out.append(0.0)
+        return out
+
+    if not any(r.get("ssim_mean") is not None or r.get("axe_nodes") is not None for r in rows):
+        return []
+    lines = ["", "## Thước đo độc lập (không dùng bộ đọc, DESIGN.md hay luật QA của Chroma)", "",
+             "Đo một lần trên trang cuối của mỗi lượt, bản build production; không gửi lại cho model. "
+             "Trung bình ± độ lệch chuẩn (số lượt đo được).", "",
+             "| Chỉ số | " + " | ".join(f"`{m}`" for m in models) + " |", "|---|" + "---:|" * len(models)]
+    for key, label, digits, higher in INDEPENDENT:
+        cells = []
+        for m in models:
+            v = values(m, key)
+            if not v:
+                cells.append("—")
+                continue
+            mean, sd = _mean_sd(v)
+            cells.append(f"{mean:.{digits}f} ± {sd:.{digits}f} ({len(v)})")
+        arrow = {True: " ↑", False: " ↓", None: ""}[higher]
+        lines.append(f"| {label}{arrow} | " + " | ".join(cells) + " |")
+    return lines
+
+
 def by_round(rows: list[dict], rounds: int) -> dict[str, list[float]]:
     """Per model: mean DESIGN.md match after round 0..N — the best so far of each run (a run that stopped early,
     at SUCCESS or on a broken fix, keeps its best)."""
@@ -117,6 +159,8 @@ def render(rows: list[dict], meta: dict) -> str:
              f"- Cùng đề và thiết lập cho mọi model (temperature {meta.get('temperature')}, reasoning tắt nếu được, "
              f"tối đa {meta.get('max_output')} token ra). Chấm bằng code của dự án, không model nào chấm."
              + (" `chroma-clone` = pipeline Clone hiện tại (luật, không model) dựng từ cùng bản đọc." if meta.get("baseline") else ""),
+             f"- Tập trang: **{'test (chưa dùng để phát triển)' if meta.get('set') == 'test' else 'phát triển — không dùng làm kết quả báo cáo'}** · "
+             f"commit `{meta.get('commit') or '—'}`" + (" · **có thay đổi chưa commit**" if meta.get("dirty") else ""),
              "", "## Xếp hạng", ""]
     lines += [f"{i}. `{m}` — ĐẠT {summary[m]['success']}/{summary[m]['runs']}, ĐẠT + GẦN ĐẠT {summary[m]['close']}/{summary[m]['runs']}, "
               f"khớp {summary[m]['conformance']:.1f}%" for i, m in enumerate(models, 1)]
@@ -132,6 +176,7 @@ def render(rows: list[dict], meta: dict) -> str:
     row("Chi phí / lượt ĐẠT", lambda s: f"${s['cost_per_success']:.2f}" if s["cost_per_success"] else "—")
     row("Thời gian / lượt", lambda s: f"{s['seconds']:.0f}s")
     row("Token vào / ra (TB)", lambda s: f"{s['tokens_in'] / 1000:.0f}k / {s['tokens_out'] / 1000:.1f}k")
+    lines += independent_table(rows, models)
     progress = by_round(rows, rounds)
     if rounds and progress:
         lines += ["", "## Khớp DESIGN.md theo vòng (tốt nhất tới vòng đó, trung bình các lượt)", "",
@@ -151,7 +196,15 @@ def render(rows: list[dict], meta: dict) -> str:
     if fails:
         lines += ["", "## Lượt không chạy được", ""]
         lines += [f"- {r['site']} · `{r['model']}` #{r['run']}: {(r.get('error') or '—').splitlines()[0][:200]}" for r in fails]
+    if meta.get("unread"):
+        lines += ["", "## Trang không đọc được (không tính cho hệ nào)", ""]
+        lines += [f"- {u['site']}: {u['why']}" for u in meta["unread"]]
+    missed = [(r, e) for r in rows for e in r.get("independent_errors", [])]
+    if missed:
+        lines += ["", "## Không đo được", ""]
+        lines += [f"- {r['site']} · `{r['model']}` #{r['run']}: {e.splitlines()[0][:200]}" for r, e in missed]
     lines += ["", "## Giới hạn", "",
+              "- SSIM so từng điểm ảnh: chữ và ảnh bị thay (không được chép) kéo điểm mọi hệ xuống; đọc cùng mức sàn trang trắng.",
               "- Đề có DESIGN.md với số đo cụ thể: bài đo xem model biến đề thiết kế thành code đúng tới đâu.",
               "- Bộ chấm là code của chính dự án, chưa được kiểm chứng độc lập; ảnh so sánh nằm trong thư mục từng vòng.",
               "- Trang đề bài là trang thật: đề được đọc một lần và cache để mọi model thấy cùng một bản.",

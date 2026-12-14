@@ -124,3 +124,62 @@ def test_a_page_measured_against_itself_scores_full_likeness(tmp_path):
     assert scores["sections_present"] == 2 and scores["sections_in_order"]
     assert scores["fidelity"] >= 95 and scores["pixel"] >= 95
     assert scores["conformance_items"][0] == scores["conformance_items"][1]  # every DESIGN.md item matches
+
+
+def test_ssim_is_one_for_the_same_page_and_charges_for_missing_length(tmp_path):
+    from PIL import Image, ImageDraw
+
+    from chromaswarm.bench import independent
+
+    page = Image.new("RGB", (400, 600), "white")
+    draw = ImageDraw.Draw(page)
+    for top in range(20, 580, 40):
+        draw.rectangle([40, top, 360, top + 16], fill="black")
+    page.save(tmp_path / "ref.png")
+    page.crop((0, 0, 400, 300)).save(tmp_path / "half.png")
+    assert independent.ssim(tmp_path / "ref.png", tmp_path / "ref.png")["ssim"] == 1.0
+    half = independent.ssim(tmp_path / "ref.png", tmp_path / "half.png")
+    assert half["overlap"] == 1.0 and half["ssim"] == 0.5 and half["height_ratio"] == 0.5 and half["content"] == 0.5
+    blank = independent.ssim(tmp_path / "ref.png", Image.new("L", (400, 600), 255))
+    assert independent.blank_floor(tmp_path / "ref.png") == blank["ssim"] > 0.3  # flat ground alone earns plain SSIM
+    assert blank["content"] < 0.1  # ...but nothing where the page has something
+
+
+def test_lighthouse_report_becomes_scores_out_of_100():
+    from chromaswarm.bench.independent import lighthouse_scores
+
+    report_json = {"categories": {"performance": {"score": 0.87}, "accessibility": {"score": 1},
+                                  "best-practices": {"score": None}}}
+    assert lighthouse_scores(report_json) == {"lh_performance": 87.0, "lh_accessibility": 100.0}
+
+
+def test_report_shows_independent_measures_and_counts_no_page_as_ssim_zero():
+    base = {"site": "a", "model_id": "x/m", "cost": 0.0, "seconds": 1, "tokens_in": 0, "tokens_out": 0}
+    rows = [{**base, "model": "m", "run": 1, "compiled": True, "ssim_mean": 0.8, "axe_nodes": 4},
+            {**base, "model": "m", "run": 2, "compiled": False, "error": "no page"}]
+    text = "\n".join(report.independent_table(rows, ["m"]))
+    assert "0.400 ± 0.566 (2)" in text  # SSIM: the page that never ran counts as 0
+    assert "4.0 ± 0.0 (1)" in text      # axe: no page, no violations to count — left out
+    assert report.independent_table([{**base, "model": "m", "run": 1, "compiled": True}], ["m"]) == []
+
+
+def test_test_set_holds_no_page_used_in_development():
+    from chromaswarm.bench import testset
+    from chromaswarm.state_machine.pipeline_state import Domain
+
+    sites = testset.load()
+    assert len(sites) >= 50
+    assert len({s["name"] for s in sites}) == len(sites) == len({testset.host(s["url"]) for s in sites})
+    assert not {testset.host(s["url"]) for s in sites} & testset.development_hosts()
+    assert all(s["domain"] in set(Domain) and s["difficulty"] in ("simple", "medium", "complex") for s in sites)
+
+
+def test_test_set_check_drops_bot_walls_and_grades_difficulty():
+    from chromaswarm.bench import testset
+
+    facts = {"title": "Acme", "text": 900, "height": 3000, "elements": 200, "canvas": 0}
+    assert testset.problem(200, facts) is None and testset.difficulty(facts) == "simple"
+    assert testset.problem(403, facts) == "HTTP 403"
+    assert "bot wall" in testset.problem(200, {**facts, "title": "Just a moment..."})
+    assert testset.difficulty({**facts, "canvas": 1}) == "complex"
+    assert testset.difficulty({**facts, "elements": 900}) == "medium"

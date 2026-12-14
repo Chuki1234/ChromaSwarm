@@ -97,6 +97,9 @@ DESIGN.md, read once rule-based and cached), then up to `--rounds` repair rounds
 and the Master QA failures; scored by the Clone build's own measures (conformance with effects measured, Master
 QA → the Clone verdict SUCCESS / CLOSE / FAILED), never by a model; ranked by SUCCESS, then CLOSE, then match.
 `fake` = grey blocks (floor); `--baseline` = Chroma Clone itself built from the same reading. `--max-cost` caps spend.
+Independent measures (`bench/independent.py`: SSIM, axe-core, Lighthouse on a production build) are taken once on
+each delivered page and never fed back. `--testset` = the held-out pages (`bench/testset.json`); never tune Chroma
+against them.
 
 Shared Creative/Clone attachments: `chromaswarm/attachments.py` + HTTP endpoints
 in `main.py`, Studio `components/attachments.tsx` (the `useAttachments` hook: drafts,

@@ -46,7 +46,7 @@ def app_files() -> dict[str, str]:
             "exclude": ["node_modules"],
         }, indent=2) + "\n",
         "next.config.ts": ('import type { NextConfig } from "next";\n\n'
-                           "const nextConfig: NextConfig = { turbopack: { root: __dirname }, devIndicators: false, agentRules: false };\n\n"
+                           "const nextConfig: NextConfig = { turbopack: { root: __dirname }, devIndicators: false, agentRules: false, typescript: { ignoreBuildErrors: true } };\n\n"
                            "export default nextConfig;\n"),
         "app/layout.tsx": ('export const metadata = { title: "ChromaSwarm benchmark" };\n\n'
                            "export default function RootLayout({ children }: { children: React.ReactNode }) {\n"

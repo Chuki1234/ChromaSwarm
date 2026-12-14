@@ -71,6 +71,40 @@ model cho phép, tối đa 32k token ra, timeout 600s.
 | Phán quyết | `harness.verdict`, cùng ngưỡng với `clone/verdict.judge` |
 | Tham khảo | Giống ảnh chụp (`sketch.compare_pixels`), độ giống toàn trang (`fidelity.score`), điểm tổng cũ |
 
+## Thước đo độc lập (2026-12-14)
+
+"Khớp DESIGN.md" và Master QA là thước đo của chính Chroma (bộ đọc của Chroma viết đề, luật của Chroma chấm), nên
+không dùng để chứng minh Chroma hơn hệ khác. `bench/independent.py` đo thêm những chỉ số không phụ thuộc Chroma,
+**một lần** trên trang cuối mỗi lượt, bản `next build` + `next start`, và không gửi lại cho model:
+
+| Chỉ số | Cách đo |
+|---|---|
+| SSIM vùng có nội dung ↑ | SSIM (scikit-image) của ảnh toàn trang ở 1440 / 768 / 375, chỉ lấy các cửa sổ 7×7 mà trang gốc hoặc trang dựng có nội dung; nhân với tỉ lệ chiều dài chung (thiếu hoặc thừa đoạn tính 0) |
+| SSIM ↑ | Như trên nhưng cả trang. Luôn đọc cùng **SSIM của trang trắng**: trên `paulgraham`, trang gần rỗng được 0,77, trang trắng 0,78 |
+| axe-core ↓ | axe-core 4.14.1, luật WCAG A/AA ở 1440 và 375: số phần tử vi phạm, trong đó nghiêm trọng |
+| Lighthouse ↑ | Lighthouse 12.8.2 (13.x cần Node 22.19+), preset desktop, trung vị 3 lần: hiệu năng, trợ năng, best practices |
+
+axe-core và Lighthouse được cài một lần vào `workspaces/_bench/tools/`. Phép đo lỗi thì bỏ trống và ghi vào mục
+"Không đo được", không tính 0. Lighthouse không chấm được trang không có chữ hay ảnh (khối xám `fake`). Trang
+không chạy được thì SSIM = 0. Vòng tốt nhất vẫn do thước đo Chroma chọn (đó là điều kiện dừng của hệ).
+
+## Tập test (`bench/testset.json`)
+
+57 trang chưa dùng để phát triển, chia 7 nhóm và 3 mức độ khó (đơn giản / vừa / phức tạp, theo số phần tử, chiều
+cao, canvas/video; chốt trước khi chạy hệ nào). `clone/suite.json` là tập **phát triển**: số đo trên đó không dùng
+làm kết quả báo cáo.
+
+```sh
+uv run python -m chromaswarm.bench --testset --models sonnet --baseline --runs 3 --max-cost 60
+uv run python -m chromaswarm.bench --testset --difficulty simple --models fake --no-lighthouse   # thử miễn phí
+```
+
+Quy tắc:
+- Commit hết trước khi chạy; báo cáo ghi mã commit và cảnh báo nếu còn thay đổi chưa commit.
+- Không sửa Chroma theo các trang này. Trang nào đã bị xem để sửa code thì chuyển sang `suite.json` và bỏ khỏi tập.
+- Trang đã có trong lịch sử Clone, workspace cũ hay test bị chặn (`testset.DEVELOPMENT_HOSTS`).
+- Trang thật thay đổi theo thời gian: đọc một lần rồi giữ `workspaces/_bench/refs/`; đừng `--refresh-refs` giữa chừng.
+
 ## Mốc so sánh
 
 - `fake`: khối xám đúng chiều cao từng section, **mức sàn**.
@@ -90,6 +124,9 @@ Mỗi đợt chạy ghi vào `workspaces/_bench/runs/<thời gian>/`:
 ## Giới hạn
 
 - Đề có DESIGN.md với số đo cụ thể: bài đo xem model biến đề thiết kế thành code đúng tới đâu.
-- Bộ chấm là code của chính dự án và chưa được kiểm chứng độc lập. Luôn xem kèm ảnh so sánh.
+- Khớp DESIGN.md và Master QA là code của dự án, chưa được kiểm chứng độc lập; kết luận dựa vào thước đo độc lập
+  và người chấm, kèm ảnh so sánh.
+- SSIM so theo vị trí điểm ảnh: nội dung lệch xuống vài chục px bị trừ nặng, và chữ / ảnh bị thay kéo điểm mọi hệ
+  xuống. Dùng để so các hệ với nhau, không đọc như "giống bao nhiêu phần trăm".
 - Trang đề bài là trang thật và có thể thay đổi giữa các lần đọc. Đề được cache để mọi model thấy cùng một bản.
 - Mỗi vòng sửa gửi lại toàn bộ code, nên chi phí tăng theo số vòng.

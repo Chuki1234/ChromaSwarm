@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,7 +28,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from chromaswarm.agents.llm import Completion, LLMError, openrouter_catalogue
-from chromaswarm.bench import codegen, harness, refs, report
+from chromaswarm.bench import codegen, harness, independent, refs, report, testset
 
 ROOT = Path(__file__).resolve().parents[3]
 RANK = {"success": 2, "close": 1, "failed": 0}
@@ -83,7 +85,9 @@ async def run_files(files: dict, dev: harness.NextDev, browser) -> tuple[Any, st
 
 
 async def one_run(key: str, chat, max_tokens: int, pricing: dict, ref: refs.Ref, n: int, dev: harness.NextDev,
-                  browser, out: Path, budget_left: float, rounds: int) -> dict:
+                  browser, out: Path, budget_left: float, rounds: int, final=None) -> dict:
+    """One model on one page. `final(files, out)` measures the page the run delivers (its best round) with the
+    measures that owe nothing to Chroma; its answer is never shown to the model."""
     out.mkdir(parents=True, exist_ok=True)
     row = {"site": ref.name, "model": key, "model_id": getattr(chat, "model", key), "run": n,
            "compiled": False, "repaired": False, "cost": 0.0, "seconds": 0.0, "tokens_in": 0, "tokens_out": 0,
@@ -135,6 +139,7 @@ async def one_run(key: str, chat, max_tokens: int, pricing: dict, ref: refs.Ref,
         return row
     row["compiled"] = True
     best: dict | None = None
+    delivered = files
     for r in range(rounds + 1):
         folder = out / f"round-{r}"
         try:
@@ -148,7 +153,7 @@ async def one_run(key: str, chat, max_tokens: int, pricing: dict, ref: refs.Ref,
         row["rounds"].append({k: scores.get(k) for k in ("round", "verdict", "conformance", "conformance_items", "pixel",
                                                          "fidelity", "qa_passed", "qa_failures", "effects_missing")})
         if better(best, scores):
-            best = scores
+            best, delivered = scores, files
         print(f"    round {r}: {scores['verdict']} · khớp {scores['conformance']:.1f}% "
               f"({scores['conformance_items'][0]}/{scores['conformance_items'][1]}) · QA {'qua' if scores['qa_passed'] else 'chưa'}",
               flush=True)
@@ -173,6 +178,8 @@ async def one_run(key: str, chat, max_tokens: int, pricing: dict, ref: refs.Ref,
     if best:
         row.update({k: v for k, v in best.items() if k not in ("conformance_sections",)})
         row["best_round"] = best["round"]
+        if final is not None:
+            row.update(await final(delivered, out / "final"))
     return row
 
 
@@ -191,11 +198,16 @@ async def run(args) -> int:
     from chromaswarm.clone.suite import load as suite_sites
     from chromaswarm.developer.workspace import free_port
 
-    wanted = args.sites.split(",")
-    sites = [s for s in suite_sites() if s["name"] in wanted]
+    source = testset.load() if args.testset else suite_sites()
+    wanted = args.sites.split(",") if args.sites else ([s["name"] for s in source] if args.testset
+                                                       else ["linear", "kyoto-demo", "paulgraham"])
+    if args.difficulty:
+        wanted = [s["name"] for s in source if s["name"] in wanted and s.get("difficulty") == args.difficulty]
+    sites = [s for s in source if s["name"] in wanted]
     missing = set(wanted) - {s["name"] for s in sites}
-    if missing:
-        print(f"unknown sites: {', '.join(sorted(missing))} (see clone/suite.json)")
+    if missing or not sites:
+        print(f"unknown sites: {', '.join(sorted(missing)) or '(none left)'} "
+              f"(see {'bench/testset.json' if args.testset else 'clone/suite.json'})")
         return 2
     keys = args.models.split(",")
     unknown = [k for k in keys if k != "fake" and k not in codegen.MODELS]
@@ -208,12 +220,21 @@ async def run(args) -> int:
     out_root = refs.BENCH / "runs" / stamp
     out_root.mkdir(parents=True, exist_ok=True)
     print(f"reading references: {', '.join(wanted)}" + (" (+ Chroma Clone baseline)" if args.baseline else ""), flush=True)
-    briefs = {}
+    lh_runs = 0 if args.no_lighthouse else args.lighthouse_runs
+    briefs, unread = {}, []
     for s in sites:
-        refresh = args.refresh_refs or (args.baseline and refs.load_baseline(s["name"]) is None)
-        briefs[s["name"]] = await refs.prepare(s, refresh=refresh, baseline=args.baseline)
+        stale = args.baseline and "ssim_content_mean" not in (refs.load_baseline(s["name"]) or {})
+        try:
+            briefs[s["name"]] = await refs.prepare(s, refresh=args.refresh_refs or stale, baseline=args.baseline,
+                                                   lighthouse_runs=lh_runs)
+        except Exception as e:  # noqa: BLE001 — one page that cannot be read does not end a run over many
+            unread.append({"site": s["name"], "why": f"{type(e).__name__}: {e}"[:300]})
+            print(f"{s['name']:12} không đọc được: {unread[-1]['why']}", flush=True)
+            continue
         if args.baseline and (b := refs.load_baseline(s["name"])):
-            print(f"{s['name']:12} chroma-clone  {b.get('verdict')} · khớp {b.get('conformance', 0):.1f}%", flush=True)
+            print(f"{s['name']:12} chroma-clone  " + (f"{b.get('verdict')} · khớp {b.get('conformance', 0):.1f}% · SSIM nội dung {b.get('ssim_content_mean', '—')}"
+                  if b.get("built") else f"KHÔNG DỰNG ĐƯỢC: {(b.get('error') or '')[:120]}"), flush=True)
+    sites = [s for s in sites if s["name"] in briefs]
     app = harness.bench_app()
     print("preparing the shared Next.js app", flush=True)
     await harness.ensure_app(app)
@@ -226,7 +247,8 @@ async def run(args) -> int:
     meta = {"run": stamp, "sites": wanted, "runs": args.runs, "rounds": args.rounds,
             "models": {k: getattr(p[0], "model", k) for k, p in players.items()},
             "temperature": codegen.TEMPERATURE, "max_output": codegen.MAX_OUTPUT, "max_cost": args.max_cost,
-            "baseline": args.baseline}
+            "baseline": args.baseline, "set": "test" if args.testset else "development", "unread": unread,
+            "lighthouse_runs": lh_runs, **code_version()}
 
     def write() -> None:
         (out_root / "results.json").write_text(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -234,6 +256,12 @@ async def run(args) -> int:
     try:
         async with async_playwright() as pw:
             browser = await pw.chromium.launch()
+
+            async def final(files: dict, out: Path) -> dict:
+                harness.write_page(app, files)
+                return await independent.measure_app(browser, app, "/", refs.ref_dir(ref.name), out, refs.BENCH,
+                                                     pw.chromium.executable_path, lh_runs)
+
             try:
                 for site in sites:
                     ref = briefs[site["name"]]
@@ -247,13 +275,18 @@ async def run(args) -> int:
                             print(f"{ref.name:12} {key:10} #{n}", flush=True)
                             row = await one_run(key, chat, max_tokens, pricing, ref, n, dev, browser,
                                                 out_root / ref.name / f"{key}-{n}", args.max_cost - spent,
-                                                0 if key == "fake" else args.rounds)
+                                                0 if key == "fake" else args.rounds, final=final)
                             spent += row["cost"]
                             rows.append(row)
                             write()
                             result = (f"{row['verdict'].upper()} · khớp {row.get('conformance', 0):.1f}% (vòng {row.get('best_round', 0)})"
                                       if row["compiled"] else f"KHÔNG CHẠY: {(row.get('error') or '')[:120]}")
                             print(f"{ref.name:12} {key:10} #{n} {result} · ${row['cost']:.3f} · {time.monotonic() - t0:.0f}s", flush=True)
+                            if row["compiled"]:
+                                print(f"{'':12} độc lập: SSIM {row.get('ssim_mean', '—')} (vùng nội dung {row.get('ssim_content_mean', '—')}) · axe {row.get('axe_nodes', '—')} phần tử lỗi · "
+                                      f"Lighthouse hiệu năng {row.get('lh_performance', '—')}", flush=True)
+                            for why in row.get("independent_errors", []):
+                                print(f"{'':12} không đo được: {why.splitlines()[0][:160]}", flush=True)
             finally:
                 await browser.close()
     finally:
@@ -264,6 +297,15 @@ async def run(args) -> int:
     (out_root / "report.md").write_text(report.render(rows, meta), encoding="utf-8")
     print(f"spent ${spent:.2f}{' (stopped at the cost cap)' if stopped else ''}\nreport: {out_root / 'report.md'}")
     return 0
+
+
+def code_version() -> dict:
+    """The commit a run measured, and whether uncommitted changes were in it (a test-set run should have none)."""
+    def git(*cmd: str) -> str:
+        with contextlib.suppress(OSError):
+            return subprocess.run(["git", *cmd], cwd=ROOT, capture_output=True, text=True, timeout=30).stdout.strip()
+        return ""
+    return {"commit": git("rev-parse", "--short", "HEAD"), "dirty": bool(git("status", "--porcelain", "--", "backend"))}
 
 
 def rerender(folder: Path) -> int:
@@ -279,7 +321,11 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--rerender":
         sys.exit(rerender(Path(sys.argv[2])))
     ap = argparse.ArgumentParser(description="Which model clones the reference's interface to 100% (same brief, same scoring)")
-    ap.add_argument("--sites", default="linear,kyoto-demo,paulgraham", help="names from clone/suite.json")
+    ap.add_argument("--sites", default="", help="names from the chosen set (default: linear,kyoto-demo,paulgraham; with --testset: all)")
+    ap.add_argument("--testset", action="store_true", help="the held-out pages (bench/testset.json), for results to report")
+    ap.add_argument("--difficulty", choices=("simple", "medium", "complex"), help="with --testset: only these pages")
+    ap.add_argument("--no-lighthouse", action="store_true", help="skip Lighthouse (SSIM and axe-core are still measured)")
+    ap.add_argument("--lighthouse-runs", type=int, default=3, help="audits per page; the median counts")
     ap.add_argument("--models", default="sonnet,qwen-max,qwen-flash", help=f"{', '.join(codegen.MODELS)}, fake")
     ap.add_argument("--runs", type=int, default=2, help="runs per site and model")
     ap.add_argument("--rounds", type=int, default=3, help="repair rounds after the first page (stops early at SUCCESS)")

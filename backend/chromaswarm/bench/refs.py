@@ -154,16 +154,31 @@ async def capture(url: str, out: Path) -> tuple[dict, list[list[int]], int, list
             await browser.close()
 
 
+async def shoot_reference(url: str, out: Path) -> None:
+    """full-<width>.png of the reference, taken exactly as a candidate's will be (bench/independent)."""
+    from playwright.async_api import async_playwright
+
+    from chromaswarm.bench.independent import shoot
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        try:
+            await shoot(browser, url, out)
+        finally:
+            await browser.close()
+
+
 def load_baseline(name: str, root: Path = BENCH) -> dict | None:
     path = ref_dir(name, root) / "baseline.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-async def score_baseline(build, info: dict, ref: Ref, out: Path) -> dict:
+async def score_baseline(build, info: dict, ref: Ref, out: Path, root: Path = BENCH,
+                         lighthouse_runs: int = 3) -> dict:
     """Chroma Clone's own page, scored exactly like a model's (bench/harness), in a clean browser (no overlay)."""
     from playwright.async_api import async_playwright
 
-    from chromaswarm.bench import harness
+    from chromaswarm.bench import harness, independent
 
     s = build._s(info["session"])
     url = (s.base_url or "").rstrip("/") + (s.route if s.route != "/" else "")
@@ -180,6 +195,8 @@ async def score_baseline(build, info: dict, ref: Ref, out: Path) -> dict:
             scores = await harness.measure(page, ref, out, browser=browser)
             await harness.side_by_side(ref, out)
             scores.update(await harness.qa(page))
+            scores.update(await independent.measure_app(browser, s.workspace.root, s.route, ref_dir(ref.name, root), out, root,
+                                                        pw.chromium.executable_path, lighthouse_runs))
         finally:
             await browser.close()
     scores["verdict"] = harness.verdict({"pct": scores["conformance"], "passed": scores["conformance_items"][0],
@@ -187,9 +204,16 @@ async def score_baseline(build, info: dict, ref: Ref, out: Path) -> dict:
     return {**result, **scores, "built": True}
 
 
-async def prepare(site: dict, root: Path = BENCH, refresh: bool = False, baseline: bool = False) -> Ref:
+def has_shots(name: str, root: Path = BENCH) -> bool:
+    """The screenshots the independent measures compare with (older cached readings have none)."""
+    from chromaswarm.bench.independent import WIDTHS, shot_name
+    return all((ref_dir(name, root) / shot_name(w)).exists() for w in WIDTHS)
+
+
+async def prepare(site: dict, root: Path = BENCH, refresh: bool = False, baseline: bool = False,
+                  lighthouse_runs: int = 3) -> Ref:
     """The cached brief, or a fresh reading of the site (with `baseline`: Chroma Clone's build of it, scored)."""
-    if not refresh and (ref := load_ref(site["name"], root)):
+    if not refresh and (ref := load_ref(site["name"], root)) and has_shots(site["name"], root):
         return ref
     from chromaswarm.build.runtime import LocalBuildRuntime
     from chromaswarm.clone.design_extract import render
@@ -203,6 +227,7 @@ async def prepare(site: dict, root: Path = BENCH, refresh: bool = False, baselin
         with no_models():
             design, info = await read_design(site, work, build)
         snapshot, cells, height, tiles = await capture(site["url"], out)
+        await shoot_reference(site["url"], out)
         sections = [SectionBrief(id=s["id"], name=s.get("name") or s["id"], structure=s.get("structure") or "",
                                  top=int((s.get("box") or {}).get("top") or 0), height=int((s.get("box") or {}).get("height") or 0))
                     for s in design.get("sections", [])]
@@ -213,7 +238,7 @@ async def prepare(site: dict, root: Path = BENCH, refresh: bool = False, baselin
         (out / "design.json").write_text(json.dumps(design, ensure_ascii=False, indent=1), encoding="utf-8")
         if build is not None and info is not None:
             try:
-                result = await score_baseline(build, info, ref, out / "baseline")
+                result = await score_baseline(build, info, ref, out / "baseline", root, lighthouse_runs)
             except Exception as e:  # noqa: BLE001 — the models' run goes on without this baseline
                 result = {"built": False, "verdict": "failed", "error": f"{type(e).__name__}: {e}"}
             (out / "baseline.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
