@@ -59,3 +59,22 @@ def test_plan_starts_with_the_design_intent():
     assert "“Đặt mua”" in text and "Hành động chính duy nhất" in text
     assert "1. **Hero" in text and "`bestsellers`" in text  # hierarchy + the grid's states
     assert "Header" not in text and "Footer" not in text
+
+
+def test_words_inside_an_aria_control_are_not_a_clickable_div():
+    """A listbox option's label inherits its pointer: the option (role=option) is the control, not the span."""
+    html = ("<ul role='listbox'><li role='option' aria-selected='false' style='cursor:pointer'>"
+            "<span id='inside'>Giá tăng dần</span></li></ul><span id='alone' style='cursor:pointer'>Bấm</span>")
+
+    async def go():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            await page.set_content(html)
+            await SwarmOverlay.attach(page, instant=True)
+            found = await _probe(page, "skill")
+            await browser.close()
+            return [d["selector"] for d in found["click_divs"]]
+
+    found = asyncio.run(go())
+    assert any("alone" in s for s in found) and not any("inside" in s for s in found)

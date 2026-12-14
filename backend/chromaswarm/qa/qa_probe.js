@@ -384,7 +384,9 @@
           mixed.push({ selector: cssPath(el) });
         const tag = el.tagName;
         if (cs.cursor === "pointer" && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA|LABEL|SUMMARY|OPTION)$/.test(tag)
-            && !el.getAttribute("role") && !el.closest("a, button, label, summary") && !el.querySelector("a, button, input"))
+            && !el.getAttribute("role") && !el.querySelector("a, button, input")
+            // words inside a control (incl. an ARIA one: a listbox option, a menu item) inherit its pointer
+            && !el.closest("a, button, label, summary, [role=option], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=tab], [role=button], [role=link], [role=radio], [role=checkbox], [role=switch], [role=treeitem]"))
           clickDivs.push({ selector: cssPath(el), tag: tag.toLowerCase() });
         if (/^(A|BUTTON)$/.test(tag) && !(el.innerText || "").trim() && !el.getAttribute("aria-label")
             && !el.getAttribute("aria-labelledby") && !el.getAttribute("title") && !el.querySelector("img[alt]:not([alt=''])"))

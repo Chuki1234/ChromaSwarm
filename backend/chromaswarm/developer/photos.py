@@ -87,7 +87,13 @@ TOPICS: dict[str, tuple[list[str], list[str]]] = {
     "jewelry": (["trang sức", "nhẫn", "dây chuyền", "bông tai", "jewelry", "vàng bạc"],
                 ["photo-1617038220319-276d3cfab638", "photo-1543294001-f7cd5d7fb516", "photo-1782400027969-a4970b076eb1",
                  "photo-1631982690223-8aa4be0a2497", "photo-1535632066927-ab7c9ab60908", "photo-1585960622850-ed33c41d6418"]),
-    "studio": (["portfolio", "thiết kế", "designer", "studio", "hồ sơ cá nhân", "freelancer", "nhiếp ảnh"],
+    # a photographer's studio (weddings, portraits, families, products): its own photographs, never a designer's desk
+    "photography": (["chụp ảnh", "chụp hình", "nhiếp ảnh", "ảnh cưới", "studio ảnh", "photographer", "photography"],
+                    ["photo-1471341971476-ae15ff5dd4ea", "photo-1537633552985-df8429e8048b", "photo-1591604466107-ec97de577aff",
+                     "photo-1531746020798-e6953c6e8e04", "photo-1609220136736-443140cffec6", "photo-1523275335684-37898b6baf30",
+                     "photo-1606216794074-735e91aa2c92", "photo-1544005313-94ddf0286df2", "photo-1511895426328-dc8714191300",
+                     "photo-1505740420928-5e560c06d30e", "photo-1554048612-b6a482bc67e5", "photo-1519741497674-611481863552"]),
+    "studio": (["portfolio", "thiết kế", "designer", "studio", "hồ sơ cá nhân", "freelancer"],
                ["photo-1487338875411-8880f74114a2", "photo-1504608245011-62d9758c1bb9", "photo-1509774251289-92e35f5f03ec",
                 "photo-1551902675-a415b7df1ba1", "photo-1733381919300-e49929a82a5b", "photo-1677111105589-18eb5ca22aba"]),
 }
@@ -138,6 +144,8 @@ def pick_topic(text: str, domain: Domain | None) -> str | None:
                 s[0] += len(hits)
                 s[1] = min(s[1], hits[0].start())
                 s[2] = max(s[2], len(w))
+    if "photography" in scores:  # "studio chụp ảnh cưới": the portfolio of a photographer is photographs
+        scores.pop("studio", None)
     if scores:
         # most hits, then earliest mention, then the longer (more specific) keyword
         return min(scores, key=lambda t: (-scores[t][0], scores[t][1], -scores[t][2]))
@@ -147,6 +155,7 @@ def pick_topic(text: str, domain: Domain | None) -> str | None:
 # The wide opening photo follows what the business does, not only what it sells: a roastery opens on its roaster.
 HEROES: dict[str, list[tuple[re.Pattern, str]]] = {
     "coffee": [(re.compile(r"xưởng|rang (?:cà phê|xay|mỗi|theo)|cà phê rang|roast", re.I), "photo-1511537190424-bbbab87ac5eb")],
+    "photography": [(re.compile(r"cưới|wedding", re.I), "photo-1537633552985-df8429e8048b")],
 }
 
 
@@ -172,6 +181,20 @@ def stock_photos(text: str, domain: Domain | None) -> list[str]:
 # "*" = a scene of the shop or the trade (a counter, a rack, a room): fits any item of that topic
 # without showing a wrong product. A photo with no entry here is never put on an item card.
 SUBJECTS: dict[str, list[str]] = {
+    # photography (checked by eye 2026-12-12): 0 studio with lights, 1-3 / 6 / 11 weddings, 3 / 7 portraits,
+    # 4 / 8 families, 5 / 9 product shots, 10 camera in hand
+    "photo-1471341971476-ae15ff5dd4ea": ["*", "studio"],
+    "photo-1537633552985-df8429e8048b": ["ảnh cưới", "cưới", "ngoại cảnh", "cô dâu", "wedding"],
+    "photo-1591604466107-ec97de577aff": ["cưới", "ngoại cảnh", "cô dâu", "wedding"],
+    "photo-1606216794074-735e91aa2c92": ["cưới", "cô dâu", "wedding"],
+    "photo-1519741497674-611481863552": ["hoa cưới", "cưới", "wedding"],
+    "photo-1531746020798-e6953c6e8e04": ["chân dung", "portrait", "cá nhân", "profile"],
+    "photo-1544005313-94ddf0286df2": ["chân dung", "portrait", "cá nhân"],
+    "photo-1609220136736-443140cffec6": ["gia đình", "family", "em bé", "trẻ em"],
+    "photo-1511895426328-dc8714191300": ["gia đình", "family"],
+    "photo-1523275335684-37898b6baf30": ["sản phẩm", "product", "đồng hồ"],
+    "photo-1505740420928-5e560c06d30e": ["sản phẩm", "product", "tai nghe"],
+    "photo-1554048612-b6a482bc67e5": ["*", "máy ảnh", "nhiếp ảnh"],
     # bakery: 0 shop counter (hero), 1 croissants and rolls, 2 bread loaves, 3 pastry counter, 4 cupcakes, 5 cake case
     "photo-1568254183919-78a4f43a2877": ["*"],
     "photo-1597528662465-55ece5734101": ["croissant", "sừng bò", "bánh mì bơ", "bánh mì hoa cúc", "brioche"],

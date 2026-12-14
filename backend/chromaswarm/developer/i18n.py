@@ -233,7 +233,7 @@ UI_EN = {
     "Xem giỏ hàng": "View cart",
     "Gợi ý cho riêng bạn": "Picked for you", "Hiện": "Show", "Hiện thêm sản phẩm": "Show more",
     "Hình ${i + 1}": "Image ${i + 1}", "Hỏi đáp": "FAQ", "Hỗ trợ": "Support", "Khách hàng nói gì": "What clients say",
-    "Sản phẩm": "Products", "Dịch vụ": "Services", "Chi tiết": "Details", "Tìm sản phẩm hoặc dịch vụ": "Search products or services", "Không tìm thấy kết quả.": "Nothing found.", "Đặt món này": "Order this", "Đặt mua": "Order", "Đặt lịch": "Book", "Đặt dịch vụ này": "Book this", "Cách làm": "How we work", "Chọn món bạn thích": "Pick what you like", "Chọn dịch vụ hợp với bạn": "Choose the service for you", "Khám phá": "Explore", "Liên hệ": "Contact",
+    "Sản phẩm": "Products", "Dịch vụ": "Services", "Chi tiết": "Details", "Tìm sản phẩm hoặc dịch vụ": "Search products or services", "Không tìm thấy kết quả.": "Nothing found.", "Đặt mua": "Order", "Đặt lịch": "Book", "Đặt dịch vụ này": "Book this", "Cách làm": "How we work", "Chọn sản phẩm bạn thích": "Pick what you like", "Chọn dịch vụ hợp với bạn": "Choose the service for you", "Khám phá": "Explore", "Liên hệ": "Contact",
     "Lọc theo danh mục": "Filter by category", "Lựa chọn 1": "Option 1", "Lựa chọn 2": "Option 2", "Lựa chọn 3": "Option 3",
     "Mật khẩu": "Password", "Mật khẩu cần ít nhất 8 ký tự.": "Password needs at least 8 characters.",
     "Mới nhất": "Newest", "Mở menu": "Open menu", "Nhận tin mới qua email": "Get updates by email",

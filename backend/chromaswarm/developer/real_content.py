@@ -59,6 +59,7 @@ _NEUTRAL = dict(
     reviews="Giao đúng hẹn, hàng giống ảnh | Chị Hạnh, Thủ Đức",
     faqs="Có giao tỉnh không? | Có, 2–4 ngày, phí báo trước khi giao",
     contact="Địa chỉ · giờ mở cửa · Zalo hoặc hotline",
+    policy="Giao hàng | Nội thành trong ngày, phí theo khoảng cách\nĐổi trả | Đổi trong 7 ngày nếu hàng lỗi từ phía cửa hàng",
 )
 
 
@@ -81,7 +82,7 @@ def fields(domain: Domain | None, pack: dict | None = None) -> list[Field]:
         *([Field(key="bank", label="Nhận chuyển khoản (ngân hàng | số tài khoản | tên chủ tài khoản) — để hiện mã VietQR", rows=1,
                  placeholder="Vietcombank | 0123456789 | NGUYEN VAN A"),
            Field(key="policy", label="Chính sách giao hàng, đổi trả (mỗi dòng: tên | nội dung)", rows=2,
-                 placeholder="Giao hàng | Nội thành trong ngày, phí theo khoảng cách\nĐổi trả | Đổi trong 24 giờ nếu bánh lỗi")]
+                 placeholder=ex["policy"])]
           if d in (Domain.ECOMMERCE, Domain.BOOKING) else []),
     ]
 

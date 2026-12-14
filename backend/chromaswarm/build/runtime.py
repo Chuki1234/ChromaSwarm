@@ -96,6 +96,9 @@ class BuildRuntime(Protocol):
     async def close(self, session: str) -> None: ...
 
 
+_HYDRATION = "Hydration failed"  # React's hydration-mismatch error text
+
+
 @dataclass
 class _Session:
     workspace: Workspace
@@ -966,6 +969,11 @@ export async function GET() {
         errors = list(s.console_errors)
         if tabs.in_tab(s.page):
             errors = list(dict.fromkeys(errors + await self._clean_errors(s)))
+        elif any(_HYDRATION in e for e in errors):
+            # A content file rewritten just before (content/order.ts turns the cart on) can reach the dev server's
+            # SSR after the browser: a stale-module mismatch. Only a mismatch a fresh load still shows is real.
+            again = await self._clean_errors(s)
+            errors = [e for e in errors if _HYDRATION not in e] + [e for e in again if _HYDRATION in e]
         return IntegrationReport(missing=missing, console_errors=errors, open=report.findings)
 
     # -------------------------------------------------------------- art director (stylist)

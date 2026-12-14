@@ -136,3 +136,101 @@ def test_a_software_feature_list_shows_each_features_own_screen_never_a_stock_ph
         assert 'import { ProductPreview } from "@/components/ProductPreview"' in tsx
     clone = copy.model_copy(update={"mark": ""})  # Clone: the shared template as it was
     assert "FEATURES_SHOWN" not in BY_STRUCTURE["bento"](BRIEF_SECTIONS["collection"], clone)
+
+
+def test_a_feature_list_never_draws_a_screen_the_page_already_shows_whole():
+    """Story rows show the first screens whole, the hero the overview: a feature on one of those gets the list view."""
+    from chromaswarm.developer.creative_sections import feature_screens, screen_props
+    copy = build_copy(PipelineState(session_id="g", raw_prompt="Phần mềm Sổ Nhanh quản lý đơn hàng và kho",
+                                    domain=Domain.SAAS, selected_page="landing", mode="creative"))
+    story = [sc["title"] for sc in screen_props(copy)[:min(3, len(copy.story))]]
+    shown = feature_screens(copy, [i.name for i in copy.cards])
+    whole = [(tuple(map(tuple, sc["figures"])), tuple(r["name"] for r in sc["rows"])) for sc in shown if sc.get("view") != "list"]
+    assert len(whole) == len(set(whole))  # no screen whole twice inside the list
+    rows_of = {sc["title"]: tuple(r["name"] for r in sc["rows"]) for sc in screen_props(copy)}
+    for sc in shown:
+        if sc.get("view") != "list":
+            assert tuple(r["name"] for r in sc["rows"]) not in {rows_of[t] for t in story}, sc["title"]
+
+
+def test_a_tooth_mark_needs_the_word_rang_beside_a_dental_word():
+    """"t-rang" … "chụp sản p-ham" once drew a tooth for a wedding photo studio."""
+    from chromaswarm.developer.icons import mark_for
+    assert mark_for("Trang portfolio cho studio chụp ảnh cưới Khoảnh Khắc, Chụp sản phẩm") == "camera"
+    assert mark_for("phòng khám răng hàm mặt") == mark_for("chăm sóc răng miệng") == "tooth"
+    assert mark_for("cà phê rang xay") == "bean"
+
+
+def test_a_photo_studio_shows_photographs_each_package_its_own():
+    from chromaswarm.developer import photos as ph
+    text = "Trang portfolio cho studio chụp ảnh cưới tên Khoảnh Khắc"
+    topic = ph.topic_of(text, Domain.PORTFOLIO)
+    assert topic == "photography" and ph.topic_of("portfolio thiết kế đồ họa", Domain.PORTFOLIO) == "studio"
+    pics = ph.item_photos(topic, ["Chụp chân dung", "Chụp gia đình", "Chụp sản phẩm", "Ảnh cưới ngoại cảnh"], text)
+    subject = [ph.SUBJECTS[u.split("?")[0].rsplit("/", 1)[1]][0] for u in pics]
+    assert subject[0] == "chân dung" and subject[1] == "gia đình" and subject[2] == "sản phẩm" and "cưới" in subject[3]
+    assert len(set(pics)) == 4 and ph.topic_ids(topic, text)[0] not in {u.split("?")[0].rsplit("/", 1)[1] for u in pics}
+
+
+def test_category_tiles_never_show_a_product_cards_photo():
+    from chromaswarm.agents.planner import BRIEF_SECTIONS
+    from chromaswarm.developer.creative_sections import category_icons
+    from chromaswarm.developer.nextjs import BY_STRUCTURE
+    copy = build_copy(PipelineState(session_id="c", raw_prompt="Web cho tiệm bánh ngọt tên Bánh Nhà Mây, bán bánh kem và bánh mì",
+                                    domain=Domain.ECOMMERCE, selected_page="home", mode="creative"))
+    sec = BRIEF_SECTIONS["categories"]
+    few = BY_STRUCTURE[sec.structure](sec, copy.model_copy(update={"spare_images": []}))
+    assert "<Art" not in few and "CAT_ICONS" in few and 'import { Icon }' in few and "cat-tile" in few
+    spare = [f"https://images.unsplash.com/photo-{n}?q=1" for n in range(len(copy.categories))]
+    many = BY_STRUCTURE[sec.structure](sec, copy.model_copy(update={"spare_images": spare, "story": []}))
+    assert "src={CAT_PICS[i]}" in many and all(u in many for u in spare)
+    assert category_icons(["Bánh mì", "Bánh ngọt", "Bánh kem", "Hộp quà"]) == ["bread", "box", "cake", "tag"]
+
+
+def test_a_category_photo_shows_what_the_category_says_or_the_row_is_drawn():
+    from chromaswarm.developer.creative_sections import category_photos
+    cdn = "https://images.unsplash.com/"
+    family, headphones, wedding = (cdn + p + "?q" for p in ("photo-1511895426328-dc8714191300", "photo-1505740420928-5e560c06d30e",
+                                                            "photo-1519741497674-611481863552"))
+    assert category_photos(["Gia đình", "Sản phẩm", "Cưới"], [headphones, wedding, family]) == [family, headphones, wedding]
+    assert category_photos(["Chân dung", "Gia đình", "Sản phẩm"], [family, headphones, wedding]) == []  # no portrait
+    assert category_photos(["Massage", "Da mặt"], [cdn + "photo-x?q", cdn + "photo-y?q"]) == [cdn + "photo-x?q", cdn + "photo-y?q"]
+
+
+def test_shop_pages_keep_heading_levels_and_say_which_photo_is_shown():
+    """Catalog: the cards' names follow the h1 as h2 (no h1 → h3). PDP: each thumbnail says whether it is the
+    photo shown (aria-pressed), and the price is not a paragraph in the heading font."""
+    from chromaswarm.agents.planner import BLUEPRINTS
+    from chromaswarm.developer.nextjs import BY_ID, BY_STRUCTURE
+    copy = build_copy(PipelineState(session_id="s", raw_prompt="Cửa hàng nội thất Mộc Gia bán bàn ghế gỗ",
+                                    domain=Domain.ECOMMERCE, selected_page="catalog", mode="creative"))
+    grid_sec = next(s for s in BLUEPRINTS["catalog"] if s.structure == "sidebar-grid-4")
+    grid = BY_STRUCTURE["sidebar-grid-4"](grid_sec, copy)
+    assert '<h2 className="t-h4">' in grid and "<h3" not in grid
+    pdp_sec = next(s for s in BLUEPRINTS["pdp"] if s.id == "product-main")
+    pdp = BY_ID["product-main"](pdp_sec, copy)
+    assert "aria-pressed={img === i}" in pdp and '<p className="t-h3">' not in pdp
+    assert "<h3" in BY_STRUCTURE["sidebar-grid-4"](grid_sec, copy.model_copy(update={"mark": ""}))  # Clone as it was
+
+
+def test_a_web_address_used_as_the_name_keeps_its_ending_and_no_form_example_is_another_trade():
+    from chromaswarm.developer.creative_copy import named_brand
+    assert named_brand("Web bán Gundam GunplaVN.net") == "GunplaVN.net"
+    assert named_brand("phần mềm StockPilot cho kho") == "StockPilot"
+    neutral = {f.key: f.placeholder for f in fields(Domain.ECOMMERCE)}
+    assert "bánh" not in neutral["policy"]
+
+
+def test_a_shop_outside_food_never_speaks_of_dishes():
+    """'món' is a food word: a Gundam shop (no industry pack) gets neutral words in its list, buttons and closing
+    line; a food shop keeps its own."""
+    import re
+    from chromaswarm.agents.planner import BLUEPRINTS
+    from chromaswarm.developer.nextjs import BY_STRUCTURE
+    def page(prompt):
+        st = PipelineState(session_id="m", raw_prompt=prompt, domain=Domain.ECOMMERCE, selected_page="landing", mode="creative")
+        copy = build_copy(st)
+        tsx = "".join(BY_STRUCTURE[s.structure](s, copy) for s in BLUEPRINTS["landing"])
+        return tsx + " ".join(i.name for i in copy.items) + copy.closing
+    assert not re.search(r"\bmón\b", page("Web bán Gundam GunplaVN.net"))
+    assert re.search(r"\bmón\b", page("Tiệm cơm nhà làm giao tận nơi, đồ ăn healthy"))

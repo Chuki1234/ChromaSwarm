@@ -84,7 +84,7 @@ DEFAULTS: dict[Domain, dict] = {
                ("Tư vấn", "qua tin nhắn trước khi mua")],
         items=[Item(name="Mẫu bán chạy", note="Được đặt nhiều nhất tháng này", price="390.000₫", tag="Bán chạy"),
                Item(name="Mẫu mới về", note="Số lượng ít", price="450.000₫"),
-               Item(name="Combo hai món", note="Rẻ hơn mua lẻ", price="690.000₫"),
+               Item(name="Combo tiết kiệm", note="Rẻ hơn mua lẻ", price="690.000₫"),
                Item(name="Quà tặng", note="Gói sẵn, kèm thiệp", price="250.000₫")],
         categories=["Bán chạy", "Mới về", "Combo", "Quà tặng"],
         faqs=[("Bao lâu thì nhận được hàng?", "Nội thành 1–2 ngày, tỉnh khác 2–4 ngày làm việc."),
@@ -229,7 +229,7 @@ SUBHEAD: dict[Domain, str] = {
     Domain.PORTFOLIO: "thiết kế và làm cho nhóm nhỏ, cập nhật hằng tuần và bàn giao đầy đủ.",
 }
 CLOSING: dict[Domain, str] = {
-    Domain.ECOMMERCE: "Chưa biết chọn món nào? Nhắn cửa hàng, có người tư vấn trong giờ làm việc.",
+    Domain.ECOMMERCE: "Chưa biết chọn mẫu nào? Nhắn cửa hàng, có người tư vấn trong giờ làm việc.",
     Domain.SAAS: "Dùng thử 14 ngày với việc thật của nhóm bạn, không cần thẻ.",
     Domain.BOOKING: "Tuần này vẫn còn giờ trống, đặt trước để giữ chỗ.",
     Domain.EDTECH: "Học thử bài đầu tiên trước khi đăng ký.",

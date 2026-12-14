@@ -747,7 +747,7 @@ def _z_rows(s: Section, c: PageCopy) -> str:
 def list_heading(c: PageCopy) -> tuple[str, str]:
     """Heading of the list section: what it is, never a popularity nobody measured ("bán chạy", "mua lại nhiều nhất")."""
     kind = c.order.kind if c.order else ("shop" if c.shop else "lead")
-    return {"shop": ("Sản phẩm", "Chọn món bạn thích"), "booking": ("Dịch vụ", "Chọn dịch vụ hợp với bạn")}.get(
+    return {"shop": ("Sản phẩm", "Chọn sản phẩm bạn thích"), "booking": ("Dịch vụ", "Chọn dịch vụ hợp với bạn")}.get(
         kind, ("Chi tiết", "Những gì bạn nhận được"))
 
 
@@ -808,7 +808,7 @@ def _bento(s: Section, c: PageCopy) -> str:
     button = "" if not (c.mark and c.order and c.order.kind in ("shop", "booking")) else '''
               <button type="button" className="btn btn-ghost" data-swarm-id={`order-item-${i + 1}`} data-swarm-role="button"
                 onClick={() => { if (it.amount && ORDER.cart) { addToCart({ name: it.name, price: it.amount, image: it.image, note: it.note }); setAdded(it.name); } else openOrder(it.name); }}>{it.amount && ORDER.cart ? "Thêm vào giỏ" : "ORDER_WORD"}<span className="sr-only"> {it.name}</span></button>'''
-    inner = inner.replace("ORDER_BUTTON", button.replace("ORDER_WORD", "Đặt dịch vụ này" if c.order and c.order.kind == "booking" else "Đặt món này"))
+    inner = inner.replace("ORDER_BUTTON", button.replace("ORDER_WORD", "Đặt dịch vụ này" if c.order and c.order.kind == "booking" else "Đặt mua"))
     eyebrow, title = list_heading(c)
     inner = inner.replace("LIST_EYEBROW", eyebrow).replace("LIST_TITLE", title)
     inner = inner.replace("CTA_LABEL", _js(c.cta))  # quick view → this very item into the cart, or its order form
