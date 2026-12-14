@@ -185,6 +185,17 @@ _SAFE_SESSION = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _SAFE_SHOT = re.compile(r"^[a-z0-9-]{1,80}-(ref|clone)\.jpg$")
 
 
+@app.get("/sessions/{session_id}/inspection/{name}")
+def reference_inspection(session_id: str, name: str) -> Response:
+    if not _SAFE_SESSION.fullmatch(session_id) or not re.fullmatch(r"inspection\.json|(?:media-m\d+|section-\d+)\.jpg", name):
+        raise HTTPException(status_code=404, detail="Không có dữ liệu dò này.")
+    path = WORKSPACES / session_id / "artifacts" / "inspection" / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Chưa có dữ liệu dò trang.")
+    return Response(path.read_bytes(), media_type="application/json" if name.endswith(".json") else "image/jpeg",
+                    headers={"Cache-Control":"no-store"})
+
+
 @app.get("/sessions/{session_id}/compare/{name}")
 def compare_shot(session_id: str, name: str) -> Response:
     """Clone B11 1:1 acceptance: one section of the reference or of the rebuild (side by side in the Studio)."""
@@ -194,6 +205,22 @@ def compare_shot(session_id: str, name: str) -> Response:
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Không có ảnh này.")
     return Response(path.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get('/sessions/{session_id}/experience/{name:path}')
+def experience_artifact(session_id: str, name: str) -> Response:
+    """Only the native audit's public evidence, never arbitrary workspace/app files."""
+    import mimetypes
+    if (not _SAFE_SESSION.fullmatch(session_id)
+            or not re.fullmatch(r'[A-Za-z0-9_@/.-]+\.(?:html|json|md|jpg|webm)',name)
+            or any(p in ('.','..','')for p in name.split('/'))):
+        raise HTTPException(status_code=404,detail='Không có artifact kiểm chứng này.')
+    root=(WORKSPACES/session_id/'artifacts/experience').resolve()
+    path=(root/name).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(status_code=404,detail='Chưa có artifact kiểm chứng này.')
+    return FileResponse(path,media_type=mimetypes.guess_type(path.name)[0]or'application/octet-stream',
+                        headers={'Cache-Control':'no-store'})
 
 
 @app.post("/sessions/{session_id}/publish/{target}")

@@ -23,6 +23,35 @@ import contextlib
 from playwright.async_api import Page
 
 from chromaswarm import frame
+from chromaswarm.playwright_engine.inspection_navigation import REVEAL
+
+TARGET = r"""el => {
+ const store=window.__csMotionTargets || (window.__csMotionTargets={next:0,ids:new WeakMap()});
+ if(!store.ids.has(el))store.ids.set(el,String(++store.next));
+ const id=store.ids.get(el);el.setAttribute('data-cs-motion',id);
+ const label=el.getAttribute('aria-label') || el.getAttribute('data-component') || el.getAttribute('data-framer-name') || el.id
+   || el.localName+(el.classList.length?'.'+[...el.classList].slice(0,2).join('.'):'');
+ return {selector:`[data-cs-motion="${id}"]`,name:label};
+}"""
+
+SCENES_JS = r"""() => {
+ const target=TARGET, out=[];
+ const scan=root=>{
+   for(const el of root.querySelectorAll('*')){
+     if(el.localName==='chromaswarm-overlay')continue;
+     if(el.shadowRoot)scan(el.shadowRoot);
+     const s=getComputedStyle(el),r=el.getBoundingClientRect();
+     if(r.width<32 || r.height<32 || !el.checkVisibility())continue;
+     let rendering='';
+     if(s.transformStyle==='preserve-3d')rendering='css-3d';
+     else if(el.localName==='model-viewer')rendering='model-viewer';
+     else if(el.localName==='iframe' && /spline/i.test(el.src))rendering='embedded-scene';
+     else if(el.localName==='svg' && el.querySelector('animate,animateTransform,animateMotion'))rendering='svg-animation';
+     if(rendering)out.push({...target(el),rendering,top:r.top+scrollY,left:r.left,w:r.width,h:r.height});
+   }
+ };
+ scan(document);return out;
+}""".replace("const target=TARGET", "const target=" + TARGET)
 
 PRE_JS = r"""() => {
   // Below-the-fold elements that start hidden, offset or clipped: candidates for a scroll reveal.
@@ -53,7 +82,8 @@ LOAD_JS = r"""() => {
     const r = t.getBoundingClientRect();
     if (r.width < 16 || r.height < 16) continue;
     const kf = a.effect.getKeyframes();
-    const item = { ...abs(r), name: a.animationName || a.transitionProperty || "", dur: Math.round(tm.duration || 0),
+    if(t.closest?.('chromaswarm-overlay'))continue;
+    const item = { ...abs(r), ...target(t), name: a.animationName || a.transitionProperty || "", dur: Math.round(tm.duration || 0),
                    delay: Math.round(tm.delay || 0), easing: tm.easing, from: props(kf[0] || {}), to: props(kf[kf.length - 1] || {}) };
     if (tm.iterations === Infinity) {
       if (!/translate/.test(kf.map(k => k.transform || "").join(" "))) out.loops.push(item);  // marquees are read later
@@ -84,7 +114,7 @@ PARALLAX_JS = r"""async () => {
   els.forEach((e, i) => {
     const r = e.getBoundingClientRect(), drift = (r.top - before[i]) + moved;  // 0 = moves with the page
     if (Math.abs(drift) > 24 && getComputedStyle(e).position !== "fixed" && getComputedStyle(e).position !== "sticky")
-      out.push({ top: Math.round(r.top + scrollY), h: Math.round(r.height), drift: Math.round(drift), ratio: Math.round(drift / moved * 100) / 100 });
+      out.push({ ...target(e), top: Math.round(r.top + scrollY), h: Math.round(r.height), drift: Math.round(drift), ratio: Math.round(drift / moved * 100) / 100 });
   });
   scrollTo({ top: 0, behavior: "instant" });
   return out;
@@ -96,7 +126,7 @@ STEP_JS = r"""async (y) => {
   const ty = t => { const m = /matrix\(([^)]+)\)/.exec(t || ""); return m ? parseFloat(m[1].split(",")[5]) : 0; };
   const pre = window.__csPre || new Map();
   const ids = window.__csParents || (window.__csParents = new Map());
-  scrollTo(0, y);
+  scrollTo({top:y,behavior:'instant'});
   const vh = innerHeight, watch = [];
   await new Promise(r => setTimeout(r, 30));
   for (const [el, s] of pre) {
@@ -124,7 +154,7 @@ STEP_JS = r"""async (y) => {
     // The first timing function of the list (cubic-bezier(...) has commas of its own).
     const firstFn = v => ((v || "").match(/^\s*([a-z-]+\([^)]*\)|[a-z-]+)/) || [, ""])[1];
     const ease = firstFn(cs.transitionDuration !== "0s" ? cs.transitionTimingFunction : cs.animationTimingFunction);
-    return { top: Math.round(r.top + scrollY), h: Math.round(r.height), parent: ids.get(p), fromOp: s.op, fromY: Math.round(ty(s.tf)),
+    return { ...target(el), top: Math.round(r.top + scrollY), h: Math.round(r.height), parent: ids.get(p), fromOp: s.op, fromY: Math.round(ty(s.tf)),
              start: m.start, end: m.end, cssMs: durs.length ? Math.max(...durs) : 0, ease };
   });
 }"""
@@ -148,7 +178,7 @@ POST_JS = r"""async () => {
     if (!shown) continue;
     const p = el.parentElement;
     if (!parents.has(p)) parents.set(p, parents.size);
-    out.revealed.push({ ...abs(el.getBoundingClientRect()), parent: parents.get(p) });
+    out.revealed.push({ ...abs(el.getBoundingClientRect()), ...target(el), parent: parents.get(p) });
   }
 
   // Marquees: infinite CSS animations sliding sideways (or up / down: columns of cards that scroll by
@@ -156,10 +186,11 @@ POST_JS = r"""async () => {
   for (const a of document.getAnimations()) {
     const t = a.effect && a.effect.target, timing = a.effect && a.effect.getTiming();
     if (!t || !timing || timing.iterations !== Infinity) continue;
+    if(t.closest?.('chromaswarm-overlay'))continue;
     const frames = a.effect.getKeyframes().map(k => k.transform || "").join(" ");
     const vertical = /translateY\(|translate3d\([^,]+,\s*-?[1-9]/.test(frames) && !/translateX\(/.test(frames);
     if (/translate(X|Y|3d)?\(/.test(frames))
-      out.marquee.push({ ...abs(t.getBoundingClientRect()), cycle: (timing.duration || 0) / 1000, axis: vertical ? "y" : "x",
+      out.marquee.push({ ...abs(t.getBoundingClientRect()), ...target(t), cycle: (timing.duration || 0) / 1000, axis: vertical ? "y" : "x",
                          reverse: /-50%\)?\s*$/.test(String(a.effect.getKeyframes()[0].transform || "")) });
   }
   const tracks = [...document.querySelectorAll("body *")].filter(el => {
@@ -171,7 +202,7 @@ POST_JS = r"""async () => {
   await new Promise(r => setTimeout(r, 450));
   tracks.forEach((el, i) => {
     const moved = Math.abs(el.getBoundingClientRect().left - t0[i]);
-    if (moved > 2) out.marquee.push({ ...abs(el.parentElement.getBoundingClientRect()),
+    if (moved > 2) out.marquee.push({ ...abs(el.getBoundingClientRect()), ...target(el),
                                       cycle: Math.round(el.getBoundingClientRect().width / 2 / (moved / 0.45)) });
   });
 
@@ -226,6 +257,12 @@ POST_JS = r"""async () => {
   document.querySelectorAll("button, [class*=btn], [class*=button]").forEach(el => { if (timed(el)) pick(el, "button"); });
   return out;
 }"""
+
+# Each probe is independently runnable in tests/readers, sharing stable DOM identities.
+LOAD_JS = LOAD_JS.replace("=> {", "=> { const target=" + TARGET + ";", 1)
+PARALLAX_JS = PARALLAX_JS.replace("=> {", "=> { const target=" + TARGET + ";", 1)
+STEP_JS = STEP_JS.replace("=> {", "=> { const target=" + TARGET + ";", 1)
+POST_JS = POST_JS.replace("=> {", "=> { const target=" + TARGET + ";", 1)
 
 SNAP_JS = r"""(i) => {
   const el = document.querySelector(`[data-cs-hover="${i}"]`);
@@ -284,7 +321,7 @@ async def sweep_controls(page: Page, limit: int = 40, on_hover=None) -> list[dic
     for c in await page.evaluate(CONTROLS_JS, limit):
         sel = f'[data-cs-ctl="{c["i"]}"]'
         with contextlib.suppress(Exception):
-            await page.evaluate(f"document.querySelector('{sel}')?.scrollIntoView({{block: 'center', behavior: 'instant'}})")
+            await page.locator(sel).evaluate(REVEAL)
             await asyncio.sleep(0.08)
             before = await page.evaluate(CTL_SNAP_JS, c["i"])
             if not before:
@@ -349,11 +386,13 @@ def hover_params(before: dict, after: dict) -> dict:
             "lift_px": round(-lift) if lift < -1 else 0, "scale": round(s1 / max(s0, 0.01), 3), "zoom": round(zoom, 3)}
 
 
-async def probe(page: Page, on_hover=None) -> dict:
+async def probe(page: Page, on_hover=None, on_effect=None) -> dict:
     """Run after PRE_JS (before the settle scroll) and the settle scroll: reveals, marquees, page-wide
     facts, and the hover sample hovered for real. `on_hover(selector, index, total, kind)` is awaited
     before each hover (the inspector's visible cursor)."""
     post = await page.evaluate(POST_JS)
+    if on_effect:
+        await on_effect(post)
     hovers = []
     for cand in post["hover"]:
         sel = f'[data-cs-hover="{cand["i"]}"]'
@@ -362,7 +401,7 @@ async def probe(page: Page, on_hover=None) -> dict:
                 await on_hover(sel, cand["i"], len(post["hover"]), cand["kind"])
         with contextlib.suppress(Exception):
             # Bring it into view first: the hover's own scroll must not read as a "lift".
-            await page.evaluate(f"document.querySelector('{sel}')?.scrollIntoView({{block: 'center'}})")
+            await page.locator(sel).evaluate(REVEAL)
             await asyncio.sleep(0.15)
             before = await page.evaluate(SNAP_JS, cand["i"])
             if not before:

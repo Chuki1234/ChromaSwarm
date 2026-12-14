@@ -3,8 +3,7 @@
 Built once from the reading (structure read + effect check) and then *used*:
 
 * B9 (developer/measured.py): each link / button gets the href its spec decides (an anchor to the rebuilt
-  section for in-page links, a named placeholder for pages of the user's own site, "#" + a slot to fill for
-  external links); backgrounds the reference paints itself (gradients, glows) are redrawn as decorative
+  section for in-page links, the source's own address for the other pages, which are not cloned); backgrounds the reference paints itself (gradients, glows) are redrawn as decorative
   layers, with their intro animation when they had one;
 * B2 → Motion MCP: effects marked `copy` are built with their measured parameters (an intro animation on
   load becomes the `reveal` effect at the measured duration / distance);
@@ -13,8 +12,7 @@ Built once from the reading (structure read + effect check) and then *used*:
 * B11 1:1 acceptance: only built sections are compared.
 
 CLONE_BRIEF.md section 8 is a rendering of this spec, so the build team reads exactly what the machine does.
-Inputs are measurements only: geometry, computed style, timings, where controls lead — never words or URLs of
-pictures (decision 11).
+Words, brand, logo and pictures of the reference are copied, for any page (decision 11, standards §2.5).
 """
 
 from __future__ import annotations
@@ -33,9 +31,6 @@ BUILD_AS = {"scroll-reveal": "scroll-reveal", "stagger-cards": "stagger-cards", 
             "hover-lift": "hover-lift", "hover-zoom": "hover-zoom", "hover-image": "hover-image",
             "underline-link": "underline-link", "sticky-blur": "sticky-blur", "smooth-scroll": "smooth-scroll",
             "load-in": "reveal"}
-# Where a page of the reference leads, as a placeholder anchor on the user's site (they point it at their page).
-ROLE_ANCHOR = {"đăng nhập / đăng ký": "#dang-ky", "bảng giá": "#bang-gia", "blog / bài viết": "#blog",
-               "pháp lý": "#phap-ly", "tài liệu": "#tai-lieu"}
 
 
 class SpecItem(BaseModel):
@@ -117,7 +112,6 @@ def build_spec(clone) -> CloneSpec:
     """Every decision for the rebuild, from what B2 read (`clone`: CloneSource)."""
     boxes = clone.boxes or {}
     report = clone.motion_report or {}
-    owned = True  # copying source content is now the default, independent of legacy ownership flags
     section_ids = [s["id"] for s in clone.sections]
     items: list[SpecItem] = []
 
@@ -128,28 +122,14 @@ def build_spec(clone) -> CloneSpec:
                               data={"name": s["name"], "structure": s["structure"]}))
 
     # Words, testimonials, brand.
-    if owned:
-        items.append(SpecItem(id="text:all", kind="text", action="copy", why="Giữ nguyên nội dung trang nguồn"))
-    else:
-        items.append(SpecItem(id="text:all", kind="text", action="replace", why="chữ là của chủ trang",
-                              replace_with="chữ mẫu theo loại trang, sửa trong content/"))
-        for s in clone.sections:
-            if s["structure"] == "testimonials":
-                items.append(SpecItem(id=f"testimonial:{s['id']}", kind="testimonial", section=s["id"], action="replace",
-                                      why="lời và tên người thật — chép sang là lời chứng thực giả",
-                                      replace_with="lời khách của bạn, hoặc mẫu ghi rõ là mẫu"))
+    items.append(SpecItem(id="text:all", kind="text", action="copy", why="Giữ nguyên nội dung trang nguồn"))
 
     # Pictures, icons, logos.
     for n, m in enumerate(clone.media or []):
         sid = _section_at(boxes, m["top"], m["h"])
-        if m.get("icon"):
-            kind, why, repl = "icon", "file icon của trang", "ô icon đúng kích thước (thay bằng icon mã nguồn mở của bạn)"
-        elif m.get("logo"):
-            kind, why, repl = "logo", "logo / thương hiệu", "logo của bạn (public/)"
-        else:
-            kind, why, repl = "picture", "hình là tài sản của chủ trang", "khung giữ chỗ đúng kích thước hoặc ảnh của bạn (B4)"
-        items.append(SpecItem(id=f"{kind}:{n}", kind=kind, section=sid, action="copy" if owned else "replace", why=why,
-                              replace_with="" if owned else repl,
+        kind = "icon" if m.get("icon") else "logo" if m.get("logo") else "picture"
+        why = {"icon": "file icon của trang", "logo": "logo / thương hiệu của trang", "picture": "hình của trang nguồn"}[kind]
+        items.append(SpecItem(id=f"{kind}:{n}", kind=kind, section=sid, action="copy", why=why,
                               data={k: m.get(k) for k in ("kind", "top", "left", "w", "h", "nw", "nh", "file")}))
 
     # Controls: where each one leads in the rebuild.
@@ -165,7 +145,7 @@ def build_spec(clone) -> CloneSpec:
         action: Action = "copy"
         why, repl = "nút / link với hiệu ứng rê chuột đo được", ""
         if kind == "same-page":
-            data["href"] = c.get("href") or act.get("target") or "#"
+            data["href"] = _anchor_for(act.get("target", ""), section_ids)  # the read href is absolute: it would leave the page
             why = "link trong trang → phần tương ứng của bản dựng"
         elif kind in ("internal", "external"):
             role = act.get("role") or ""
@@ -187,7 +167,7 @@ def build_spec(clone) -> CloneSpec:
     goal = max(goal_count, key=lambda k: goal_count[k]) if goal_count else None
     if goal in ("đăng nhập / đăng ký", "bảng giá"):
         items.append(SpecItem(id="function:backend", kind="function", action="replace",
-                              why=f"chức năng phía sau ({goal}, lưu dữ liệu…)", replace_with="Chroma dựng giao diện; nút trỏ tới chỗ trống"))
+                              why=f"chức năng phía sau ({goal}, lưu dữ liệu…)", replace_with="chỉ giao diện; link vẫn trỏ tới trang nguồn"))
     hosts = sorted({str((c.get("action") or {}).get("target")) for c in report.get("controls") or []
                     if (c.get("action") or {}).get("kind") == "external"})
     if hosts:
@@ -200,8 +180,8 @@ def build_spec(clone) -> CloneSpec:
         sid = _section_at(boxes, b["top"], b["h"])
         box = boxes.get(sid or "", {})
         if b["kind"] == "faint-type":
-            items.append(SpecItem(id=f"background:{sid}:{n}", kind="background", section=sid, action="skip" if not owned else "copy",
-                                  why=f"chữ khổng lồ mờ {b.get('font_px')}px (tên thương hiệu)", replace_with="tên của bạn nếu muốn"))
+            items.append(SpecItem(id=f"background:{sid}:{n}", kind="background", section=sid, action="copy",
+                                  why=f"chữ khổng lồ mờ {b.get('font_px')}px (tên thương hiệu)"))
             continue
         big = b["w"] >= 160 and b["h"] >= 120
         layer = {"x": b["left"], "y": b["top"] - box.get("top", 0), "w": b["w"], "h": b["h"], "css": b.get("css", ""),
@@ -238,12 +218,12 @@ def build_spec(clone) -> CloneSpec:
                               replace_with="" if build else ("chuyển động trang trí nhỏ" if eff == "loop" else "Motion MCP chưa dựng được loại này"),
                               data={"build": build, "params": {k: v for k, v in params.items() if v not in (None, "", 0)}, "label": it.get("label")}))
 
-    # Canvases / 3D scenes: always at their measured place. The user's own page gets its captured scene back
-    # (clone/scene3d.py); someone else's page a labelled frame (only measurements, nothing of the picture).
+    # Canvases / 3D scenes: always at their measured place, with the captured scene (clone/scene3d.py); a canvas
+    # that could not be captured keeps a labelled frame.
     scenes = {s.get("id"): s for s in (getattr(clone, "scenes", None) or [])}
     for n, m in enumerate(report.get("models") or []):
         mid = m.get("id") or f"{m.get('section', 'page')}-3d-{n + 1}"
-        scene = scenes.get(mid) if owned else None
+        scene = scenes.get(mid)
         kind = "mô hình 3D (WebGL)" if m.get("webgl") else "canvas"
         data = {k: m.get(k) for k in ("section", "x", "y", "w", "h", "behind", "fixed", "decorative", "webgl",
                                       "animating", "pointer", "colour", "dark", "observed")}
@@ -255,8 +235,7 @@ def build_spec(clone) -> CloneSpec:
         else:
             items.append(SpecItem(id=f"model:{mid}", kind="model", section=m.get("section"), action="replace",
                                   why=m.get("how", ""), data=data,
-                                  replace_with="khung có nhãn đúng vị trí và kích thước" if not owned
-                                  else "khung có nhãn (chưa bắt được scene)"))
+                                  replace_with="khung có nhãn (chưa bắt được scene)"))
 
     # Fonts that cannot come across as they are.
     for note in clone.notes:

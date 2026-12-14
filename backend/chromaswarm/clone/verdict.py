@@ -49,19 +49,57 @@ def judge(p, conformance: dict | None, final_sketch: dict | None = None) -> Verd
         Indicator(key="components", label="Nghiệm thu 1:1 từng component", value=compare.get("total")),
         Indicator(key="fidelity", label="Độ giống toàn trang (cùng bộ đọc)", value=p.clone_fidelity),
     ]
+    inspection = getattr(p.clone, "inspection", None) if p.clone else None
+    inspection_ok = inspection is None or inspection.get("status") == "complete"
+    experience = (getattr(p.clone, 'experience', None) or {}) if p.clone else {}
+    experience_ok = not experience or experience.get('status') == 'verified'
+    native = getattr(p.clone,'native_experience',None) if p.clone else None
+    native_ok = native is None or native.get('status')=='observed'
+    if native is not None:
+        indicators.append(Indicator(key='native_experience',label='Cuộn và tương tác native',
+                                    value=None,detail=native.get('status','unverified')))
+    visual = getattr(p.clone, 'visual_motion', None) if p.clone else None
+    motion = (getattr(p.clone, 'motion_report', None) or {}) if p.clone else {}
+    visual_required = any(motion.get(k) for k in ('models', 'intro', 'loops', 'items', 'targets', 'controls'))
+    visual_ok = ((visual.get('status') == 'passed' and visual.get('exact_pixels') is True)
+                 or visual.get('status') == 'not_applicable' and not visual_required) if visual is not None else not visual_required
+    if visual is not None:
+        indicators.append(Indicator(key='visual_motion', label='Vật thể/chuỗi frame đã kiểm chứng chính xác',
+                                    value=100 if visual_ok else 0, detail=visual.get('status', 'unverified')))
+    if inspection is not None:
+        count = inspection.get("total", 0)
+        indicators.append(Indicator(key="inspection", label="Master đã chạm component trang gốc",
+                                    value=round(inspection.get("visited",0)/count*100,1) if count else 0,
+                                    detail=f"{inspection.get('visited',0)}/{count}"))
     worst = sorted([s for s in c["sections"] if s["total"]], key=lambda s: s["passed"] / s["total"])[:3]
-    if measured and p.qa_passed and c["passed"] == c["total"]:
+    if measured and p.qa_passed and inspection_ok and visual_ok and experience_ok and native_ok and c["passed"] == c["total"]:
         status, title = "success", f"Clone thành công — khớp {c['passed']}/{c['total']} mục DESIGN.md của trang mẫu"
-    elif measured and p.qa_passed and c["pct"] >= 90:
+    elif measured and p.qa_passed and inspection_ok and visual_ok and experience_ok and native_ok and c["pct"] >= 90:
         status, title = "close", f"Gần đạt — khớp {c['passed']}/{c['total']} mục ({c['pct']:g}%)"
     else:
         why = [] if p.qa_passed else ["Master QA chưa qua"]
+        if not experience_ok:
+            why.append('chưa xác nhận cùng document/chế độ trải nghiệm của trang nguồn')
+        if not native_ok:
+            why.append('cuộn hoặc tương tác native còn lỗi/chưa kiểm chứng')
+        if not inspection_ok:
+            why.append("Master chưa dò đủ component trang gốc")
+        if not visual_ok:
+            why.append('vật thể/animation còn lệch hoặc chưa kiểm chứng được bằng chuỗi frame')
         if not measured:
             why.append("chưa đối chiếu được với DESIGN.md")
         elif c["passed"] < c["total"]:
             why.append(f"khớp {c['passed']}/{c['total']} mục ({c['pct']:g}%)")
         status, title = "failed", "Chưa đạt — " + "; ".join(why)
     steps = []
+    if not native_ok:
+        steps.append('Xem EXPERIENCE.md và ảnh/video theo scrollY; sửa runtime/control rồi chạy lại B11.')
+    if not experience_ok:
+        steps.append('Chạy lại bước đọc nguồn bị lỗi trước khi nghiệm thu; xem experience và failed_stage trong checkpoint.')
+    if not visual_ok:
+        steps.append('Xem VISUAL_MOTION.md và các ảnh diff; sửa geometry/camera/timeline rồi capture lại. Khung canvas bằng nhau chưa đủ.')
+    if not inspection_ok:
+        steps.append("Chạy lại lượt Master dò trang gốc; xem component chưa chạm trong MASTER_INSPECTION.md.")
     if not p.qa_passed:
         steps.append("Sửa các lỗi Master QA còn lại (tương phản, vùng bấm…), rồi chạy lại B11.")
     for s in worst:

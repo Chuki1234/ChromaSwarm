@@ -44,7 +44,7 @@ class DesignInputs(BaseModel):
     style_dna: StyleDNA | None = None
     philosophy: Philosophy | None = None
     extra_rules: list[str] = Field(default_factory=list)
-    clone_level: str | None = None  # Clone mode: "structure" | "full" (§2.5); None = Creative (§2.4 applies)
+    clone: bool = False  # Clone mode (§2.5); False = Creative (§2.4 applies)
     content_width: int | None = None  # Clone mode: the reference's measured column width (narrow single column)
     heading_font: str | None = None  # Clone mode: the reference's own font (clone/fonts.py)
     body_font: str | None = None
@@ -55,18 +55,11 @@ class DesignInputs(BaseModel):
     lang: str = "vi"  # page language (<html lang>): a Clone keeps the reference's language
 
 
-CLONE_POLICY = {
-    "structure": [
-        "Section order and the layout type of each section reproduce the reference page.",
-        "Palette tone, accent, spacing density and type feel follow the reference, rebuilt on the engines above.",
-        "Copy, brand name, logo and images are the user's own; none were read from the reference.",
-    ],
-    "full": [
-        "Clone 100%: the user confirmed the reference is their own site.",
-        "Section order, layout, copy, brand name, logo and images reproduce the reference.",
-        "Colours, type scale and spacing are rebuilt on the engines above so the page passes B11.",
-    ],
-}
+CLONE_POLICY = [
+    "Section order, layout, copy, brand name, logo, images and links reproduce the reference, for any page.",
+    "Colours, type scale and spacing follow the reference, rebuilt on the engines above.",
+    "Using or publishing a copy of someone else's page needs their permission; the system does not check it.",
+]
 
 
 class DesignSpec(BaseModel):
@@ -195,8 +188,8 @@ def render_design_md(spec: DesignSpec) -> str:
     if spec.dna_rules:
         src = i.style_dna.source_url if i.style_dna and i.style_dna.source_url else "screenshot"
         lines += [f"Nguồn: {src}", "", *[f"- {r}" for r in spec.dna_rules], ""]
-        if i.clone_level:
-            lines += ["**Clone mode (FRONTEND_STANDARDS §2.5):**", "", *[f"- {r}" for r in CLONE_POLICY[i.clone_level]]]
+        if i.clone:
+            lines += ["**Clone mode (FRONTEND_STANDARDS §2.5):**", "", *[f"- {r}" for r in CLONE_POLICY]]
         else:
             lines += ["**Ranh giới chống sao chép:**", "", *[f"- {r}" for r in ANTI_CLONING_BOUNDARY]]
     else:

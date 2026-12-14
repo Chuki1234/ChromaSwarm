@@ -8,7 +8,7 @@ import re
 
 from chromaswarm.agents.planner import Section
 from chromaswarm.clone.motion_check import Model3D, MotionReport
-from chromaswarm.clone.scene3d import capture_scenes, pointer_fit
+from chromaswarm.clone.scene3d import capture_scenes, pointer_fit, spline_source
 from chromaswarm.developer import scene3d
 from chromaswarm.state_machine.graph import Deps, PipelineRunner
 from test_clone import PROMPT, drive, fake_reader
@@ -66,6 +66,33 @@ def test_three_and_spline_are_installed_only_when_a_scene_needs_them():
     assert scene3d.scenes_needed([section({**FRONT, "mode": "scene", "scene": {"kind": "three"}})]) == {"three"}
 
 
+def test_self_hosted_spline_is_preferred_to_a_lossy_three_export_only_when_unambiguous():
+    url = "https://resend.com/static/cube.splinecode?v=1"
+    assert spline_source({"pair": 0}, [url, url], 1) == url  # Spline's renderer is also Three.js
+    assert spline_source({"pair": 0}, [url], 2) is None
+    assert spline_source({"spline": url}, [url, "https://other.test/x.splinecode"], 2) == url
+    assert spline_source({}, ["javascript:bad.splinecode", "https://x.test/a.splinecode.js"], 1) is None
+    model = {**FRONT, "mode": "scene", "scene": {"kind": "spline", "url": url, "files": ["scene.splinecode"]}}
+    assert 'scene="/3d/hero-3d-1/scene.splinecode"' in scene3d.scene_jsx(model, 0)
+
+
+def test_a_self_hosted_spline_file_is_saved_with_its_binary_bytes(tmp_path):
+    from test_source_snapshot import serve
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text('''<!doctype html><body style="margin:0"><canvas width="640" height="480"></canvas>
+<script>fetch('/cube.splinecode');</script>''')
+    data = b"\x00\xffspline-fixture"
+    (site / "cube.splinecode").write_bytes(data)
+    server, url = serve(site)
+    try:
+        found = asyncio.run(capture_scenes(url, [{"id": "hero-3d-1", "top": 0, "left": 0, "w": 640, "h": 480}], tmp_path / "scenes"))
+    finally:
+        server.shutdown()
+    assert found == [{"id": "hero-3d-1", "kind": "spline", "url": url + "cube.splinecode", "files": ["scene.splinecode"]}]
+    assert (tmp_path / "scenes/hero-3d-1/scene.splinecode").read_bytes() == data
+
+
 def test_pointer_response_is_a_linear_fit_and_self_motion_is_left_to_the_replay():
     def pose(px, py):
         return {"cube": {"position": [0, 0, 0], "rotation": [0.2 * py, 0.4 * px, 0]},
@@ -92,32 +119,25 @@ def hero(p):
     return next(s for s in p.clone.sections if s["id"] == "hero")
 
 
-def test_someone_elses_page_gets_frames_and_is_never_captured(tmp_path):
+def test_every_pages_scene_is_captured_and_rebuilt_without_asking(tmp_path):
     check, capture, calls = models_check(owned_scene=True)
     runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(), motion_check=check, scene_capture=capture))
-    p = asyncio.run(drive(runner, "m1", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))["pipeline"]
-    assert calls == [] and p.clone.scenes == []
+    snap = asyncio.run(drive(runner, "m1", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))
+    p = snap["pipeline"]
+    assert calls == [["hero-3d-1"]] and snap["question"]["kind"] == "approval"
+    model = hero(p)["models"][0]
+    assert model["mode"] == "scene" and model["scene"]["kind"] == "three"
+    assert next(i for i in p.clone.spec["items"] if i["kind"] == "model")["action"] == "copy"
+
+
+def test_a_canvas_that_could_not_be_captured_keeps_a_labelled_frame(tmp_path):
+    check, capture, calls = models_check(owned_scene=False)
+    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(), motion_check=check, scene_capture=capture))
+    p = asyncio.run(drive(runner, "m2", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT}]))["pipeline"]
+    assert calls == [["hero-3d-1"]] and p.clone.scenes == []
     item = next(i for i in p.clone.spec["items"] if i["kind"] == "model")
     assert item["action"] == "replace" and item["data"]["x"] == 720 and "khung có nhãn" in item["replace_with"]
     assert hero(p)["models"][0]["mode"] == "frame" and hero(p)["models"][0]["w"] == 640
-
-
-def test_own_page_scene_is_rebuilt_and_declining_ownership_drops_it(tmp_path):
-    content = {"site_title": "Gốm Mộc", "sections": {"hero": {"structure": "split-7-5", "heading": "Gốm làm tay"}}}
-    check, capture, calls = models_check(owned_scene=True)
-    deps = Deps(artifacts_root=tmp_path, clone_reader=fake_reader(content), motion_check=check, scene_capture=capture)
-    runner = PipelineRunner(deps)
-    snap = asyncio.run(drive(runner, "m2", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": True}]))
-    assert calls == [["hero-3d-1"]] and snap["question"]["key"] == "clone_owner_confirm"
-    p = asyncio.run(runner.answer("m2", "confirm"))["pipeline"]
-    model = hero(p)["models"][0]
-    assert model["mode"] == "scene" and model["scene"]["kind"] == "three"
-    # Declined: the scene, the words and the photos go; the canvas falls back to a labelled frame.
-    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader(content), motion_check=check, scene_capture=capture))
-    asyncio.run(drive(runner, "m3", ["clone", {"url": "https://gom-moc.vn", "prompt": PROMPT, "owned": True}]))
-    p = asyncio.run(runner.answer("m3", "structure"))["pipeline"]
-    assert p.clone.scenes == [] and hero(p)["models"][0]["mode"] == "frame"
-    assert next(i for i in p.clone.spec["items"] if i["kind"] == "model")["action"] == "replace"
 
 
 def test_measured_section_keeps_only_the_room_of_a_canvas_its_3d_layer_draws():

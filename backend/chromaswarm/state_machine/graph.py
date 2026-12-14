@@ -125,6 +125,7 @@ class Deps(BaseModel):
     artifacts_root: Path = Path(__file__).resolve().parents[3] / "workspaces"
     scrape: Any = None  # async (url) -> StyleDNA; None disables URL scraping
     clone_reader: Any = None  # async (url, owned) -> CloneAnalysis; None = real Playwright reader
+    reference_inspector: Any = None  # async (url, boxes, out) -> Master's reference inventory; fake reader skips by default
     # async (url, boxes) -> MotionReport; None = real Playwright check, skipped when a fake reader is injected
     motion_check: Any = None
     sketch_check: Any = None  # async (url, boxes, components, out_dir) -> dict; None = real check with the real reader
@@ -387,6 +388,12 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         return {"pipeline": p, "notice": notice}
 
     # ---------------------------------------------------------------- B2
+    def reference_failure(p: PipelineState, exc: Exception, stage: str) -> None:
+        from chromaswarm.clone.reference_page import ReferenceReadError
+        if isinstance(exc, ReferenceReadError):
+            p.clone.experience = {**p.clone.experience, 'status':'unverified',
+                                  'failed_stage':stage, 'error':str(exc)[:240]}
+
     async def b2(state: GraphState) -> dict:
         p = _copy(state)
         if p.mode is BuildMode.CLONE:
@@ -396,6 +403,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     async def b2_clone(p: PipelineState) -> dict:
         """Read the reference page: structure, style and (owned) content; then, as a pass of its own,
         operate it with Playwright to find and time its effects."""
+        if p.clone and p.clone.analysed and not p.clone.inspection_checked:
+            return await b2_inspect(p)
         if p.clone and p.clone.analysed and not p.clone.motion_checked:
             return await b2_motion(p)
         if p.clone and p.clone.analysed and not p.clone.sketched:
@@ -417,15 +426,21 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                 a = await analyse_reference(p.clone.url, snapshot_dir=deps.artifacts_root / p.session_id / "artifacts" / "source")
         except Exception as e:
             log.warning("clone analysis failed for %s: %s", p.clone.url, e)
+            source_url = p.clone.url
             p.reset_clone_source()
-            return {"pipeline": p, "notice": f"Không mở được trang {p.clone.url if p.clone else ''}: {str(e)[:120]}. Bạn kiểm tra link rồi gửi lại nhé."}
+            from chromaswarm.clone.reference_page import ReferenceReadError
+            notice = (f"Chưa đọc được trang {source_url} nhất quán: {str(e)[:240]}"
+                      if isinstance(e, ReferenceReadError) else f"Không mở được trang {source_url}: {str(e)[:160]}.")
+            return {"pipeline": p, "notice": notice}
         p.clone = p.clone.model_copy(update={
             "analysed": True, "title": a.title, "sections": [sec.model_dump() for sec in a.sections],
             "pillars": a.pillars, "heading_font": a.heading_font, "body_font": a.body_font,
-            "content": a.content, "notes": a.notes, "source_snapshot": a.source_snapshot,
+            "content": a.content, "notes": a.notes, "source_snapshot": a.source_snapshot, "experience": a.experience,
             "content_width": a.content_width, "fonts": a.fonts, "lang": a.lang, "media_share": a.media_share,
             "boxes": a.boxes, "components": a.components,
             "style": a.dna.model_dump(mode="json") if a.dna else None, "backgrounds": a.backgrounds, "media": a.media})
+        inspect = deps.reference_inspector is not None or deps.clone_reader is None
+        p.clone.inspection_checked = not inspect
         if not p.clone.described:
             p.domain = guess_domain(a)  # sample copy and suggested pages follow the kind of site read
         pages, _ = agent.sitemap_for(p.domain)
@@ -438,8 +453,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             p.clone.motion_checked = False  # next pass: the effect check (b2_motion), then B3
         else:
             p.clone.motion_checked = True
-            analyse_top_down(p)
-            p.advance()
+            if not inspect:
+                analyse_top_down(p)
+                p.advance()
         names = ", ".join(sec.name for sec in a.sections)
         notice = f"Đã đọc {len(a.sections)} section từ trang mẫu: {names}. Giữ nội dung, hình ảnh, logo và tài nguyên của trang gốc."
         if a.source_snapshot:
@@ -455,7 +471,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             notice += f" Hiệu ứng đọc được và sẽ dựng lại: {effects}."
         if limits := clone_limits(a):
             notice += " Sẽ không giống trang mẫu ở: " + "; ".join(limits) + "."
-        if check:
+        if inspect:
+            notice += " Tiếp theo: Master QA dò từng component theo section, đo khung/màu/chữ và nhận diện hình."
+        if check and not inspect:
             notice += " Tiếp theo: kiểm tra hiệu ứng — Playwright cuộn và rê chuột trên trang mẫu."
             if check is inspect_motion and (hint := user_browser.hint(os.environ.get("CHROMASWARM_HEADED", "1") != "0")):
                 notice += " " + hint
@@ -464,13 +482,43 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         notice += size_note
         return {"pipeline": p, "notice": notice}
 
+    async def b2_inspect(p: PipelineState) -> dict:
+        from chromaswarm.qa.reference_inspector import inspect_reference, render
+        inspect = deps.reference_inspector or inspect_reference
+        out = deps.artifacts_root / p.session_id / "artifacts" / "inspection"
+        try:
+            kwargs = {'experience': p.clone.experience.get('selected')} if deps.reference_inspector is None else {}
+            report = await inspect(p.clone.url, p.clone.boxes, out, **kwargs)
+            # Full facts/crops are read on demand; checkpoints and chat history keep a compact summary.
+            p.clone.inspection = {k:v for k,v in report.items() if k != "sections"}
+            p.clone.inspection["sections"] = [{k:v for k,v in s.items() if k != "components"} for s in report["sections"]]
+            write_artifact(p, "MASTER_INSPECTION.md", render(report))
+            notice = f"Master đã dò {report['visited']}/{report['total']} component trong {len(report['sections'])} section."
+        except Exception as e:
+            log.exception("reference inspection failed")
+            reference_failure(p, e, 'master')
+            p.clone.inspection = {"status":"error", "error":str(e)[:180], "total":0,"visited":0,"sections":[]}
+            notice = "Master chưa dò được trang gốc; lượt đọc chưa hoàn tất: " + str(e)[:100]
+        p.clone.inspection_checked = True
+        if p.clone.motion_checked:
+            if sketch_check():
+                p.clone.sketched = False
+            else:
+                analyse_top_down(p)
+                p.advance()
+        else:
+            notice += " Tiếp theo: kiểm tra hiệu ứng và trạng thái tương tác."
+        return {"pipeline":p, "notice":notice}
+
     async def b2_motion(p: PipelineState) -> dict:
         """B2 · effect check: does the reference move, where and how (timed), per section."""
         check = deps.motion_check or inspect_motion
         try:
-            report = await check(p.clone.url, p.clone.boxes)
+            kwargs = {'experience': p.clone.experience.get('selected')} if deps.motion_check is None else {}
+            report = await check(p.clone.url, p.clone.boxes, **kwargs)
         except Exception as e:  # never blocks the clone: the page is rebuilt without effects
             log.warning("motion check failed for %s: %s", p.clone.url, e)
+            reference_failure(p, e, 'motion')
             p.clone.motion_checked = True
             p.clone.motion_report = {"has_motion": False, "items": [], "error": str(e)[:160]}
             p.advance()
@@ -491,9 +539,11 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             # The user's own page: its canvases captured as they are (Three.js scene, Spline, or a video loop).
             try:
                 out = deps.artifacts_root / p.session_id / "artifacts" / "scene3d"
-                p.clone.scenes = await capture(p.clone.url, [m.model_dump() for m in report.models], out)
+                kwargs = {'experience': p.clone.experience.get('selected')} if deps.scene_capture is None else {}
+                p.clone.scenes = await capture(p.clone.url, [m.model_dump() for m in report.models], out, **kwargs)
             except Exception as e:  # never blocks the clone: the canvases get labelled frames instead
                 log.warning("scene capture failed for %s: %s", p.clone.url, e)
+                reference_failure(p, e, 'scene_capture')
                 p.clone.scenes = []
         if sketch_check():
             p.clone.sketched = False  # next pass: the sketch (draw what was read, check it, measure the gaps)
@@ -532,9 +582,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         if deps.clone_reader is not None:
             return None
 
-        async def real(url, boxes, comps, out):  # the vision model names what the reader could not measure
+        async def real(url, boxes, comps, out, **kwargs):  # the vision model names what the reader could not measure
             from chromaswarm.qa.critic import vision_chat
-            return await check_reading(url, boxes, comps, out, vision=vision_chat())
+            return await check_reading(url, boxes, comps, out, vision=vision_chat(), **kwargs)
         return real
 
     async def b2_sketch(p: PipelineState) -> dict:
@@ -543,7 +593,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         notice = ""
         try:
             out = deps.artifacts_root / p.session_id / "artifacts" / "sketch"
-            res = await check(p.clone.url, p.clone.boxes, p.clone.components, out)
+            kwargs = {'experience': p.clone.experience.get('selected')} if deps.sketch_check is None else {}
+            res = await check(p.clone.url, p.clone.boxes, p.clone.components, out, **kwargs)
             p.clone.components = res.pop("components")
             p.clone.boxes = res.pop("boxes", p.clone.boxes)
             names = {s["id"]: s.get("name", s["id"]) for s in p.clone.sections}
@@ -567,6 +618,7 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                       + ". Xem ảnh chụp và sketch riêng của từng section ở dưới.")
         except Exception as e:  # never blocks the clone
             log.warning("sketch failed for %s: %s", p.clone.url, e)
+            reference_failure(p, e, 'sketch')
             p.clone.sketch = {"error": str(e)[:160]}
             notice = f"Sketch không chạy được ({str(e)[:100]}); dựng theo phần đã đọc."
         p.clone.sketched = True
@@ -620,6 +672,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
     def write_brief(p: PipelineState) -> None:
         try:  # the build team's preparation sheet: concept, sections, spacing, pictures, controls, effects, clone or not
             p.clone.brief = build_brief(p.clone, p.domain.value if p.domain else "other")
+            if inventory := p.clone.inspection:
+                p.clone.brief += (f"\n## Master dò component trang gốc\nĐã chạm {inventory.get('visited',0)}/{inventory.get('total',0)} "
+                                  "component. Chi tiết số đo: MASTER_INSPECTION.md.\n")
+                for media in inventory.get("media",[]):
+                    v,b = media["semantic"],media["box"]
+                    p.clone.brief += (f"- {media['section']} · {media['id']}: {v['subject']} ({v['status']}, tin cậy {v.get('confidence')}); "
+                                      f"khung {b['width']}×{b['height']} tại ({b['x']}, {b['y']}) CSS px. "
+                                      + media["reconstruction"]["note"] + "\n")
             write_artifact(p, "CLONE_BRIEF.md", p.clone.brief)
         except Exception as e:
             log.warning("clone brief failed: %s", e)
@@ -1199,6 +1259,8 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             return {"pipeline": p, "notice": f"Ghép trang chưa đạt: {'; '.join(problems)}"}
         p.open_findings = [f"{f.section}: {f.detail}" for f in report.open]
         p.integrated = True
+        if p.clone:
+            p.clone.native_experience = None  # B10 produced a new build; native evidence must be measured again
         composed = ""
         if deps.compose and styling(p) and not p.style_rounds:  # once per build: the art director composes this page
             patch = await asyncio.to_thread(deps.stylist.compose, await style_context(p), p.sections_planned)
@@ -1218,6 +1280,30 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
         acceptance against the reference (its own pass)."""
         p = _copy(state)
         _, spec, sections = build_context(p)
+        if p.mode is BuildMode.CLONE and p.clone and p.clone.native_experience is None and (native := getattr(deps.build,'native_experience',None)):
+            from chromaswarm.clone.experience_audit import render_report as render_experience
+            try:
+                report = await native(p.session_id,p.clone.url,boxes=list(p.clone.boxes.values()),
+                                      round_number=p.clone.native_audit_runs)
+            except Exception as exc:
+                log.exception('Native experience audit failed')
+                report = {'status':'unverified','failures':[],'unverified':[{'reason':str(exc)[:400]}]}
+            p.clone.native_audit_runs += 1
+            p.clone.native_experience = {k:report[k]for k in ('status','asset_discovery','artifact')if k in report}
+            for key in ('failures','unverified'):
+                p.clone.native_experience[key] = report.get(key,[])[:40]
+                p.clone.native_experience[key+'_count'] = len(report.get(key,[]))
+            write_artifact(p,'EXPERIENCE.md',render_experience(report))
+            discovered = report.get('asset_discovery') or {}
+            if discovered.get('added',0)>0 and p.clone.runtime_asset_rounds<2:
+                p.clone.runtime_asset_rounds += 1
+                if p.clone.source_snapshot:
+                    p.clone.source_snapshot.update({k:discovered[k]for k in ('assets','bytes')if k in discovered})
+                p.sections_done=[];p.sections_checked=[];p.build_passes=[]
+                p.integrated=False;p.qa_passed=False;p.preview_url=None
+                p.step=Step.B8_DESIGN
+                return {'pipeline':p,'notice':f"B11 · Thu thêm {discovered['added']} tài nguyên frontend từ tương tác nguồn. Dev dựng lại qua B8–B10 rồi kiểm tra lại (lượt {p.clone.runtime_asset_rounds}/2)."}
+            return {'pipeline':p,'notice':f"B11 · Đã kiểm tra cuộn/effect/control: {report['status']}. Tiếp tục Master QA; chưa chứng nhận khớp mọi frame."}
         if p.qa_passed and p.mode == BuildMode.CLONE and p.clone and getattr(deps.build, "compare", None):
             return await b11_accept(p, spec, sections)
         try:
@@ -1417,6 +1503,14 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
                             if measured:
                                 conformance = check_conformance(p.clone.design, measured[0], measured[1], missing_fx, skipped)
                                 conformance["healed"] = {"properties": healed, "before": before}
+        if visual := getattr(deps.build, 'visual_motion', None):
+            from chromaswarm.clone.visual_audit import render_report as render_visual
+            try:
+                p.clone.visual_motion = await visual(p.session_id, p.clone.url, motion_report=p.clone.motion_report)
+            except Exception as exc:
+                log.exception('Visual/motion acceptance failed')
+                p.clone.visual_motion = {'status': 'unverified', 'targets': [], 'unverified': [{'reason': str(exc)[:300]}]}
+            write_artifact(p, 'VISUAL_MOTION.md', render_visual(p.clone.visual_motion))
         v = judge_clone(p, conformance, p.clone.sketch_final)
         p.clone_verdict = v.model_dump()
         write_artifact(p, "CLONE_RESULT.md", render_verdict(v, p.clone.url))

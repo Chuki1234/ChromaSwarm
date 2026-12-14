@@ -4,17 +4,16 @@
   the Developer department's section structures, in the page's own order.
 * Style (always): the existing Style DNA scraper (aggregates only) -> the 5 pillars
   (theme, layout, colour, density) and the fonts, when they ship Vietnamese.
-* Content (only when the user confirmed the site is theirs): headings, paragraphs,
-  button labels, card items, FAQ pairs and image URLs per section.
-
-Without ownership the content never leaves the page (the JS does not return it),
-so a structure clone of someone else's site carries the user's own copy.
+* Content: headings, paragraphs, button labels, card items, FAQ pairs and image URLs per section.
+* Consistency: recover bounded document replacements and verify the selected source experience before
+  accepting measurements or the saved bundle. Source cookies and credentials are never exported.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -22,7 +21,6 @@ from urllib.parse import urlparse
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
-from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
 from pydantic import BaseModel
 
 from chromaswarm.agents.planner import Interactive, Section
@@ -34,7 +32,7 @@ from chromaswarm.engines.spacing import Density
 from chromaswarm.engines.style_dna import StyleDNA, analyze
 from chromaswarm.clone import motion
 from chromaswarm.clone.components import merge_blocks, measure_reference
-from chromaswarm.playwright_engine.style_dna_scraper import SETTLE_JS, collect, open_settled
+from chromaswarm.playwright_engine.style_dna_scraper import collect
 from chromaswarm.state_machine.pipeline_state import Domain
 
 READER_JS = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
@@ -45,6 +43,7 @@ class CloneAnalysis(BaseModel):
     title: str
     owned: bool = False  # deprecated compatibility metadata, never a content gate
     source_snapshot: dict | None = None
+    experience: dict = {}  # verified document/experience metadata; never source cookies or account storage
     sections: list[Section]
     pillars: dict[str, str]  # theme, layout, color, margins derived from the reference
     heading_font: str | None = None  # the reference's own font, when a free host serves it (clone/fonts.py)
@@ -325,31 +324,58 @@ async def analyse(url: str, owned: bool = False, width: int | None = None, heigh
         browser = await pw.chromium.launch()
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
-            await goto_ready(page, url)
-            with contextlib.suppress(Exception):
-                await page.wait_for_load_state("networkidle", timeout=8_000)
-            # Motion is read by its own step afterwards (clone/motion_check.py), on a fresh page.
-            with contextlib.suppress(Exception):
-                await page.evaluate(SETTLE_JS)
-            raw = await page.evaluate(READER_JS, True)
-            with contextlib.suppress(Exception):
-                raw["signals"] = (await page.evaluate(SIGNALS_JS))[:4000]
-            with contextlib.suppress(Exception):
-                raw["backgrounds"] = await page.evaluate(BACKGROUNDS_JS)
-            with contextlib.suppress(Exception):
-                raw["media"] = await page.evaluate(MEDIA_JS)
-            dna = analyze(await collect(page, url))
-            raw["components"] = {}
-            with contextlib.suppress(Exception):
+            if snapshot_dir:
+                from chromaswarm.clone.source import record_source_responses
+                record_source_responses(page)
+            from chromaswarm.clone.reference_page import open_reference, navigation_error
+            ref = await open_reference(page, url, timeout=300 if snapshot_dir is not None else 180)
+
+            async def optional(script, default):
+                try:
+                    return await page.evaluate(script)
+                except Exception as exc:
+                    if navigation_error(exc):
+                        raise
+                    return default
+
+            async def extract():
+                # Every retry starts over: no component/style data from a replaced document survives.
+                ref.note('measure_begin')
+                raw = await page.evaluate(READER_JS, True)
+                raw["signals"] = (await optional(SIGNALS_JS, ""))[:4000]
+                raw["backgrounds"] = await optional(BACKGROUNDS_JS, [])
+                raw["media"] = await optional(MEDIA_JS, [])
+                dna = analyze(await collect(page, url))
+                raw["components"] = {}
                 boxes = [{"key": str(b["features"]["index"]), **{k: b["features"][k] for k in ("top", "left", "width", "height")}}
                          for b in raw["blocks"]]
-                found = await measure_reference(page, boxes)
-                raw["components"], raw["component_boxes"] = found["comps"], found["boxes"]
-            snapshot = None
+                try:
+                    found = await measure_reference(page, boxes)
+                    raw["components"], raw["component_boxes"] = found["comps"], found["boxes"]
+                except Exception as exc:
+                    if navigation_error(exc):
+                        raise
+                await ref.assert_same(ref.state)
+                ref.note('measure_complete', blocks=len(raw['blocks']))
+                snapshot = None
+                if snapshot_dir is not None:
+                    from chromaswarm.clone.source import capture_source
+                    preview = build_analysis(raw, dna, owned, fonts={})
+                    ref.note('snapshot_begin')
+                    snapshot = await capture_source(page, snapshot_dir, preview.boxes, experience=ref.report())
+                    ref.note('snapshot_complete', assets=snapshot['assets'], failures=len(snapshot['failures']))
+                return raw, dna, snapshot
+
+            raw, dna, snapshot = await ref.read(extract)
+            experience = ref.report()
+            if snapshot is not None:
+                manifest_file = snapshot_dir / 'SOURCE_MANIFEST.json'
+                manifest = json.loads(manifest_file.read_text())
+                manifest['experience'] = experience
+                manifest_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
+                snapshot['experience'] = experience
             if snapshot_dir is not None:
-                from chromaswarm.clone.source import capture_source
-                preview = build_analysis(raw, dna, owned, fonts={})
-                snapshot = await capture_source(page, snapshot_dir, preview.boxes)
+                (snapshot_dir / 'REFERENCE_READ.json').write_text(json.dumps(experience, ensure_ascii=False, indent=2))
         finally:
             await browser.close()
     families = list(dict.fromkeys(f for f in (raw.get("heading_font"), raw.get("body_font")) if f))
@@ -357,6 +383,7 @@ async def analyse(url: str, owned: bool = False, width: int | None = None, heigh
     # Keyed by the family the page asked for (a licensed one resolves to a free stand-in of another name).
     result = build_analysis(raw, dna, owned, fonts=dict(zip(families, found)))
     result.source_snapshot = snapshot
+    result.experience = experience
     if snapshot:
         result.sections = [s for s in result.sections if s.id in result.boxes]
     return result

@@ -487,12 +487,11 @@ async def trace_marks(page, shot: bytes, boxes: dict[str, dict], comps: dict[str
 
 
 async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[dict]], out_dir: Path,
-                        vision=None) -> dict:
+                        vision=None, experience: str | None = None) -> dict:
     """Sketch what was read, find reading gaps against the real page, measure them again (B2); what is
     still not read is cropped and named by the vision model (`vision`: JSONChat), or kept as a block."""
     from playwright.async_api import async_playwright
 
-    from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
     from chromaswarm.clone.components import measure_reference
     out_dir.mkdir(parents=True, exist_ok=True)
     comps = {k: [dict(c) for c in v] for k, v in comps.items()}
@@ -500,7 +499,9 @@ async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[
         browser = await pw.chromium.launch()
         try:
             page = await browser.new_page(viewport={"width": frame.width(), "height": frame.height()})
-            await goto_ready(page, url)
+            from chromaswarm.clone.reference_page import open_reference
+            ref = await open_reference(page, url, expected=experience, timeout=600)
+            initial = dict(ref.state)
             total = await page.evaluate("document.documentElement.scrollHeight")
             for y in range(0, total, frame.height() // 2):  # lazy content in, then back to the top
                 await page.evaluate(f"window.scrollTo({{top: {y}, behavior: 'instant'}})")
@@ -522,6 +523,7 @@ async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[
                                "y": round(c["y"] + origin["top"] - boxes[sid].get("top", 0))} for c in items]
             shot = await page.screenshot(full_page=True, type="jpeg", quality=70)
             (out_dir / "reference.jpg").write_bytes(shot)
+            await ref.assert_same(initial)
             work = await browser.new_page()
             await trace_marks(work, shot, boxes, comps)
             found_px = await work.evaluate(CONTENT_JS, {"src": _data_url(shot, "image/jpeg"), "cell": CELL, "width": frame.width()})
