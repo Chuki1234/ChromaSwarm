@@ -160,3 +160,41 @@ def test_workers_follow_their_component_when_the_page_scrolls():
     assert w1["visible"] and abs(w1["y"] - (p1_top + 8)) <= 2  # on its paragraph
     assert not w2["visible"]  # its paragraph is below the fold: hidden, not parked at the bottom edge
     assert not w1b["visible"] and w2b["visible"] and abs(w2b["y"] - (p2_top + 8)) <= 2  # followed the scroll
+
+
+def test_motion_cursor_tracks_animation_and_clipped_target_without_scrolling():
+    html = '''<!doctype html><style>body{margin:0}.frame{overflow:hidden;width:240px;height:160px;margin:80px}
+      #track{width:600px;height:120px;animation:slide 1.2s linear infinite alternate}
+      @keyframes slide{from{transform:translateX(-120px)}to{transform:translateX(-200px)}}
+      #float{position:absolute;left:300px;top:260px;width:80px;height:80px;
+      animation:float 1s linear infinite alternate}@keyframes float{to{transform:translateX(180px)}}
+      </style><div class=frame><div id=track>Marquee</div></div><div id=float>Scene</div>'''
+
+    async def go(page):
+        swarm = await SwarmOverlay.attach(page, instant=True)
+        await swarm.move(Agent.INSPECTOR, '#track')
+        clip = await page.evaluate("[window.__chromaSwarm.pos('inspector'),scrollY]")
+        await swarm.move(Agent.INSPECTOR, '#float')
+        await page.wait_for_timeout(250)
+        moving = await page.evaluate('''() => {
+          const r=document.querySelector('#float').getBoundingClientRect();
+          return [window.__chromaSwarm.pos('inspector'),{x:r.left,y:r.top}];
+        }''')
+        return clip, moving
+    (clipped, scroll), (cursor, target) = run(with_page(go, html=html))
+    assert scroll == 0 and clipped['visible'] and 80 <= clipped['x'] <= 320
+    assert cursor['visible'] and abs(cursor['x']-target['x']-12) < 8
+    assert abs(cursor['y']-target['y']-8) < 2
+
+
+def test_scroll_reuses_annotation_nodes_instead_of_rebuilding_them():
+    async def go(page):
+        swarm = await SwarmOverlay.attach(page, instant=True)
+        await swarm.flag('#p1', 'Check')
+        await page.evaluate('''() => {
+          window.originalBox=document.querySelector('chromaswarm-overlay').shadowRoot.querySelector('.box');
+          scrollTo(0,200);
+        }''')
+        await page.wait_for_timeout(100)
+        return await page.evaluate("originalBox===document.querySelector('chromaswarm-overlay').shadowRoot.querySelector('.box')")
+    assert run(with_page(go, html=TALL))

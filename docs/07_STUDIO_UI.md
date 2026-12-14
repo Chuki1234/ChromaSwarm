@@ -143,3 +143,11 @@ reload, 320/768/1024/1440px).
 ## Ảnh tìm trên mạng (photo-choices.tsx)
 
 Tin nhắn gửi khi bật “Tìm kiếm trên mạng” mà hỏi về ảnh hiện các ảnh tìm được (bot ảnh đã xem qua) thành lưới 2 cột trên điện thoại, 4 cột từ 640px. Mỗi ảnh là một nút bật/tắt (`aria-pressed`, dấu tích), dưới ảnh là tác giả và giấy phép, bấm mở trang nguồn. Nút “Dùng N ảnh cho trang” chỉ bật khi lựa chọn khác với bản đã lưu; tải lại trang vẫn giữ lựa chọn.
+
+## Master dò trang gốc
+
+Mode Clone có card kết quả `reference-inspection.tsx` sau lượt Master đọc URL ở B2. Card dùng shadcn Card,
+Button, Input, Label, NativeSelect: chọn section ở trên, danh sách component bên trái, số đo/crop/nhận diện
+ở bên phải; màn hình hẹp xếp dọc. Nút component có `aria-pressed`, label gắn control, vùng chi tiết thông
+báo thay đổi; có trạng thái tải, lỗi, thử lại, không khớp bộ lọc và ảnh lỗi. Các số đo theo CSS px; nhận diện
+vision/mức tin cậy hiển thị riêng với metadata. Xem `11_MASTER_REFERENCE_INSPECTION.md` về phạm vi.

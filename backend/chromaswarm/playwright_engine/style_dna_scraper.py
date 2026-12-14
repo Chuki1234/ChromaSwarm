@@ -120,10 +120,13 @@ async def scrape_url(url: str, screenshot_to: Path | None = None, width: int = 1
         browser = await pw.chromium.launch()
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
-            await open_settled(page, url)
-            if screenshot_to:
-                await page.screenshot(path=str(screenshot_to), full_page=True)
-            return analyze(await collect(page, url))
+            from chromaswarm.clone.reference_page import open_reference
+            ref = await open_reference(page, url, timeout=180)
+            async def extract():
+                if screenshot_to:
+                    await page.screenshot(path=str(screenshot_to), full_page=True)
+                return await collect(page, url)
+            return analyze(await ref.read(extract))
         finally:
             await browser.close()
 

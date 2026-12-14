@@ -180,21 +180,18 @@ def test_upload_after_plan_requires_reapproval_and_changes_build_copy(tmp_path):
     assert asyncio.run(go())["pipeline"].step is Step.B12_HANDOVER
 
 
-def test_clone_content_answer_is_preserved_when_files_commit_while_question_waits(tmp_path):
-    async def reader(url, owned):
-        result = await fake_reader()(url, owned)
-        return result.model_copy(update={"media_share": 0.6})
-    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=reader))
+def test_files_sent_while_a_clone_waits_for_approval_ask_for_approval_again(tmp_path):
+    runner = PipelineRunner(Deps(artifacts_root=tmp_path, clone_reader=fake_reader()))
+
     async def go():
         await runner.start('late-clone-files')
         await runner.answer('late-clone-files', 'clone')
         waiting = await runner.answer('late-clone-files', {'url': 'https://gom-moc.vn'})
-        assert waiting['question']['kind'] == 'clone_content'
+        assert waiting['question']['kind'] == 'approval'
         AttachmentStore(tmp_path, 'late-clone-files').add('product.png', PNG)
-        return await runner.answer('late-clone-files', {'images': [], 'texts': {'name': 'Logo Demo', 'headline': 'Nội dung gửi cùng ảnh'}})
+        return await runner.answer('late-clone-files', {'approve': True})
     p = asyncio.run(go())['pipeline']
-    assert p.step is Step.B7_APPROVAL
-    assert p.clone.user_texts['headline'] == 'Nội dung gửi cùng ảnh'
+    assert p.step is Step.B7_APPROVAL and not p.plan_approved
     assert build_copy(p).images[0].startswith('/media/')
 
 

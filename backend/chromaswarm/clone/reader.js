@@ -4,6 +4,8 @@
  * section's text, link labels and image URLs; otherwise no content leaves the page.
  */
 (owned) => {
+  if (!document.body || document.readyState === "loading")
+    throw new Error("ChromaReferenceDocumentNotReady");
   const px = v => parseFloat(v) || 0;
   const vw = document.documentElement.clientWidth;
   const visible = el => {

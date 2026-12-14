@@ -31,6 +31,7 @@ from chromaswarm.design.dept import TokenChange, TokenFile, fix_contrast, repair
 from chromaswarm.developer.content import PageCopy, copy_for
 from chromaswarm.developer.order import order_file
 from chromaswarm.developer.site import SiteInfo, site_file
+from chromaswarm.developer.source_assets import ASSET_ROUTE
 from chromaswarm.developer.nextjs import routes_file
 from chromaswarm.developer.nextjs import (WorkspaceFile, content_file, heal_file, images_file, match_file, motion_file,
                                          page_file, render_section, scaffold, skeleton, style_file, style_pages,
@@ -71,6 +72,7 @@ class IntegrationReport(BaseModel):
     missing: list[str] = []
     console_errors: list[str] = []
     open: list[Finding] = []
+    network_warnings: list[dict] = []
 
     @property
     def ok(self) -> bool:
@@ -117,6 +119,9 @@ class _Session:
     source_snapshot: bool = False
     source_sections: list[str] = field(default_factory=list)  # the saved page's sections that are built
     source_missing: set[str] = field(default_factory=set)  # paths the original itself fails to serve
+    source_backend_reads: set[str] = field(default_factory=set)  # observed GET endpoints, payloads excluded
+    source_experience: dict = field(default_factory=dict)
+    network_warnings: list[dict] = field(default_factory=list)
     source_url: str = ""  # the original page, which Master QA judges the saved copy against
     source_baseline: QaReport | None = None  # Master QA's findings on the original (read once)
     photos: list[str] = field(default_factory=list)
@@ -264,6 +269,7 @@ class LocalBuildRuntime:
             s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="public/reference/index.html",
                               content=entry.read_text().replace("</head>", f"<style>{css}</style></head>")))
         s.workspace.remove_file(Step.B9_DEVELOP, "app/page.tsx")
+        s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="app/reference/assets/[...path]/route.js", content=ASSET_ROUTE))
         s.workspace.write(Step.B9_DEVELOP, WorkspaceFile(path="app/route.ts", content='''import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 export const dynamic = "force-dynamic";
@@ -277,6 +283,10 @@ export async function GET() {
         s.source_url, s.source_baseline = str(snapshot.get("url") or ""), None
         s.source_missing = {urlsplit(f["url"]).path for f in snapshot.get("failures", []) if str(f.get("url", "")).startswith("http")
                             and str(f.get("reason", "")).startswith("HTTP 4")}
+        manifest_path = source / 'SOURCE_MANIFEST.json'
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else snapshot
+        s.source_backend_reads = set(manifest.get('backend_reads', []))
+        s.source_experience = manifest.get('experience') or snapshot.get('experience') or {}
 
     async def start_app(self, session: str, project: str, spec: DesignSpec, route: str = "/",
                         photos: list[str] | None = None) -> str:
@@ -410,22 +420,52 @@ export async function GET() {
             s.checker = None
 
     async def _listen(self, s: _Session, session: str, page: Page, in_tab: bool = False) -> None:
+        self._listen_errors(s, page, s.console_errors, in_tab=in_tab)
+        await page.expose_binding("__chromaswarmChoice", lambda _src, value: self._choice(session, value))
+
+    @staticmethod
+    def _listen_errors(s: _Session, page: Page, found: list[str], *, in_tab: bool = False) -> None:
+        optional_urls, critical_urls = set(), set()
+        def response(r):
+            if r.status < 400 or not s.source_snapshot:
+                return
+            request, kind = r.request, None
+            if request.method != 'GET' or request.resource_type not in ('fetch', 'xhr'):
+                critical_urls.add(r.url)
+                return
+            headers = request.headers
+            if headers.get('next-router-prefetch') == '1' or headers.get('purpose') == 'prefetch' or headers.get('sec-purpose') == 'prefetch':
+                kind = 'prefetch'
+            elif (urlsplit(request.url).path in s.source_backend_reads
+                  and urlsplit(request.url).netloc in (urlsplit(page.url).netloc, urlsplit(s.source_url).netloc)):
+                kind = 'source-backend-read'
+            if kind:
+                optional_urls.add(r.url)
+                warning = {'url':r.url, 'status':r.status, 'kind':kind,
+                           'scope':'Frontend only; no source API payload/server exported. UI and runtime errors still checked.'}
+                if warning not in s.network_warnings:
+                    s.network_warnings.append(warning)
+            else:
+                critical_urls.add(r.url)
         def console(m) -> None:
             if m.type != "error" or _missing_there_too(s, m):
+                return
+            where = str((m.location or {}).get('url', ''))
+            if m.text.startswith('Failed to load resource') and where in optional_urls and where not in critical_urls:
                 return
             # The user's extensions run in their tabs: their errors, and the hydration warnings they cause by
             # editing the page, are not the build's. B10 reads those from a clean page (`integrate`).
             if in_tab and (_extension(str((m.location or {}).get("url", ""))) or "hydrat" in m.text.lower()):
                 return
-            s.console_errors.append(m.text)
+            found.append(m.text + (f' · {where}' if m.text.startswith('Failed to load resource') and where else ''))
 
         def page_error(e) -> None:
             if not (in_tab and _extension(str(getattr(e, "stack", "")))):
-                s.console_errors.append(str(e))
+                found.append(str(e))
 
+        page.on('response', response)
         page.on("console", console)
         page.on("pageerror", page_error)
-        await page.expose_binding("__chromaswarmChoice", lambda _src, value: self._choice(session, value))
 
     async def _ensure_page(self, session: str) -> _Session:
         """The user may close Chroma's tab at any time: open it again before working in it."""
@@ -443,8 +483,7 @@ export async function GET() {
         """Console errors of the built page in a browser without any extension."""
         page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         found: list[str] = []
-        page.on("console", lambda m: found.append(m.text) if m.type == "error" and not _missing_there_too(s, m) else None)
-        page.on("pageerror", lambda e: found.append(str(e)))
+        self._listen_errors(s, page, found)
         try:
             await page.goto(s.url, wait_until="load", timeout=45000)
             with contextlib.suppress(Exception):
@@ -735,7 +774,7 @@ export async function GET() {
             return
         page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         try:
-            await page.goto(s.url, wait_until="load", timeout=45000)
+            await self._prepare_reference(s,page,s.url)
             with contextlib.suppress(Exception):
                 await page.wait_for_load_state("networkidle", timeout=8000)
             view = replace(s, page=page)
@@ -743,6 +782,23 @@ export async function GET() {
             yield view
         finally:
             await page.close()
+
+    async def _prepare_reference(self, s: _Session, page: Page, url: str):
+        if not s.source_snapshot:
+            await open_settled(page,url)
+            return None
+        from chromaswarm.clone.reference_page import open_reference
+        ref=await open_reference(page,url,expected=s.source_experience.get('selected'),timeout=180)
+        await ref.read(lambda:page.evaluate('() => true'))
+        return ref
+
+    async def _ready_build(self, s: _Session):
+        if s.source_snapshot:
+            from chromaswarm.clone.reference_page import ReferencePage
+            ref=ReferencePage(s.page,expected=s.source_experience.get('selected'),timeout=180)
+            await ref.ready()
+            return ref
+        return None
 
     async def _home(self, s: _Session, **options: Any) -> None:
         """The built page, freshly loaded. A click may have taken the tab to another address (a saved original
@@ -947,7 +1003,9 @@ export async function GET() {
         s = await self._ensure_page(session)
         assert s.page and s.overlay
         s.console_errors.clear()
+        s.network_warnings.clear()
         await self._home(s)
+        await self._ready_build(s)
         await s.page.wait_for_load_state("networkidle")
         await self._sections_drawn(s)
         present = await s.page.evaluate(
@@ -960,7 +1018,11 @@ export async function GET() {
         errors = list(s.console_errors)
         if tabs.in_tab(s.page):
             errors = list(dict.fromkeys(errors + await self._clean_errors(s)))
-        return IntegrationReport(missing=missing, console_errors=errors, open=report.findings)
+        audit = self.root / session / 'artifacts' / 'NETWORK_DEPENDENCIES.json'
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        audit.write_text(json.dumps({'warnings':s.network_warnings,'blocking_errors':errors},ensure_ascii=False,indent=2))
+        return IntegrationReport(missing=missing, console_errors=errors, open=report.findings,
+                                 network_warnings=list(s.network_warnings))
 
     # -------------------------------------------------------------- art director (stylist)
     async def outline(self, session: str) -> str:
@@ -1021,6 +1083,7 @@ export async function GET() {
         assert s.page and s.overlay
         await self._home(s)
         await s.page.wait_for_load_state("networkidle")
+        await self._ready_build(s)
         await self._wait_for_heal_css(s)
         await self._sections_drawn(s)
         s.console_errors.clear()
@@ -1049,15 +1112,16 @@ export async function GET() {
         """Master QA on a hidden page at the run's frame (the original, or the copy under the same conditions)."""
         page = await (await self._checker(s)).new_page(viewport=frame.viewport())
         errors: list[str] = []
-        page.on("console", lambda m: errors.append(m.text) if m.type == "error" and not _missing_there_too(s, m) else None)
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        self._listen_errors(s, page, errors)
         try:
-            await open_settled(page, url)
+            guard=await self._prepare_reference(s,page,url)
             if rebuilt:
                 await self._sections_drawn(s, page=page)
             overlay = await SwarmOverlay.attach(page, instant=True)
-            return await run_master_qa(page, overlay, spec.typography, errors=errors, instant=True,
+            report=await run_master_qa(page, overlay, spec.typography, errors=errors, instant=True,
                                        clone=bool(s.ref_components))
+            if guard:await guard.assert_same(guard.state)
+            return report
         finally:
             await page.close()
 
@@ -1110,6 +1174,45 @@ export async function GET() {
         finally:
             await page.close()
 
+    async def visual_motion(self, session: str, reference_url: str, motion_report: dict | None = None) -> dict:
+        """Isolated, anonymous render comparison; it never instruments or freezes the user's preview."""
+        from chromaswarm.clone.visual_audit import audit_urls, render_report
+        s = self._s(session)
+        url = (s.base_url or (s.page.url if s.page else '')).rstrip('/') + (s.route if s.route != '/' else '')
+        if not url:
+            return {'status': 'unverified', 'targets': [], 'unverified': [{'reason': 'No preview URL'}]}
+        out = self.root / session / 'artifacts' / 'visual-motion'
+        motion = motion_report or {}
+        hints = [t for t in motion.get('targets', []) if t.get('selector')]
+        hints += [{**c, 'hover': True} for c in motion.get('controls', []) if c.get('selector') and c.get('changes')]
+        hints = [{**h, 'measured_width': frame.width()} for h in hints]
+        result = await audit_urls(reference_url, url, out, hints=hints,prepare=True,
+                                  expected=s.source_experience.get('selected'),audit_budget_seconds=600)
+        (out / 'VISUAL_MOTION.md').write_text(render_report(result), encoding='utf-8')
+        return result
+
+    async def native_experience(self, session: str, reference_url: str, *, boxes=(), round_number=0) -> dict:
+        """B11 native evidence; newly discovered assets go to source, then graph rebuilds through B8-B10."""
+        from chromaswarm.clone.experience_audit import audit_urls
+        from chromaswarm.clone.source import merge_runtime_assets
+        s = self._s(session)
+        url = (s.base_url or (s.page.url if s.page else '')).rstrip('/') + (s.route if s.route!='/' else '')
+        if not url:
+            return {'status':'unverified','failures':[],'unverified':[{'reason':'No preview URL'}]}
+        out = self.root / session / 'artifacts' / 'experience' / f'round-{round_number}'
+        # Only our invisible build tab is released; the user's browser/preview is never frozen.
+        if not self.headed and s.page and not s.page.is_closed():
+            await s.page.close()
+        await self.release_checks(session)
+        async def collect(page):
+            if not s.source_snapshot:
+                return {'added':0,'files':[]}
+            return await merge_runtime_assets(page,self.root/session/'artifacts/source')
+        report = await audit_urls(reference_url,url,out,expected=s.source_experience.get('selected'),
+                                 boxes=boxes,on_resources=collect,viewport=(frame.width(),frame.height()))
+        report['artifact'] = f'experience/round-{round_number}'
+        return report
+
     async def fidelity(self, session: str, reference_url: str, shots: Path | None = None) -> Fidelity | None:
         """Clone mode: read the reference and the rebuilt page with the same reader (clean tabs, no
         overlay) and score how close they are. `shots` also saves both full-page screenshots there."""
@@ -1122,11 +1225,12 @@ export async function GET() {
         try:
             snaps = []
             for page, target, name in zip(pages, (reference_url, url), ("original", "clone")):
-                await open_settled(page, target)
+                guard=await self._prepare_reference(s,page,target)
                 if shots:
                     shots.mkdir(parents=True, exist_ok=True)
                     await page.screenshot(path=str(shots / f"{name}.png"), full_page=True)
                 snaps.append(await snapshot_page(page))
+                if guard:await guard.assert_same(guard.state)
             return score(*snaps)
         except Exception as e:  # noqa: BLE001 — measuring never stops a build
             log.warning("fidelity failed: %s", e)
@@ -1206,10 +1310,10 @@ export async function GET() {
             ref = await ctx.new_page()
         ref_read = await (await self._checker(s)).new_page(viewport=frame.viewport()) if shown else ref
         try:
-            await open_settled(ref_read, reference_url)
+            source_guard=await self._prepare_reference(s,ref_read,reference_url)
             if shown:
                 with contextlib.suppress(Exception):
-                    await open_settled(ref, reference_url)
+                    await self._prepare_reference(s,ref,reference_url)
                 await s.page.bring_to_front()
             ref_ov = None
             with contextlib.suppress(Exception):
