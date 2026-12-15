@@ -32,6 +32,7 @@ import os
 import statistics
 from collections import Counter, defaultdict
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from pydantic import BaseModel
@@ -412,7 +413,7 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
             if tab:
                 page = tab  # the user's tab, at its own size
             else:
-                browser = await pw.chromium.launch(headless=not headed,
+                browser = await launch_chromium(pw,headless=not headed,
                                                    args=[f"--window-size={width},{height + 100}", "--window-position=0,0"] if headed else [])
                 page = await browser.new_page(viewport={"width": width, "height": height})
             await page.add_init_script(CONTEXT_HOOK)
@@ -479,7 +480,7 @@ async def inspect_motion(url: str, boxes: dict[str, dict], headed: bool | None =
                 controls = await motion.sweep_controls(page, on_hover=on_hover if overlay else None)
             with contextlib.suppress(Exception):
                 await say("Bấm thử từng nút: nút dẫn tới đâu, mở gì")
-                clicker = await pw.chromium.launch() if headed else browser  # hidden, signed in to nothing
+                clicker = await launch_chromium(pw) if headed else browser  # hidden, signed in to nothing
                 controls = await motion.click_controls(clicker, url, controls, width=width, height=height)
             if overlay:
                 with contextlib.suppress(Exception):

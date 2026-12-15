@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
@@ -321,7 +322,7 @@ async def analyse(url: str, owned: bool = False, width: int | None = None, heigh
                   snapshot_dir: Path | None = None) -> CloneAnalysis:
     width, height = width or frame.width(), height or frame.height()
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
+        browser = await launch_chromium(pw)
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
             if snapshot_dir:

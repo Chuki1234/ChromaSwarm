@@ -81,6 +81,7 @@ async def build_site(site: dict, out: Path):
 
 async def compare_image(out: Path) -> None:
     """Original and clone side by side (both scaled to 600px wide) as one JPEG, drawn by Chromium."""
+    from chromaswarm.clone.browser import launch_chromium
     from playwright.async_api import async_playwright
     imgs = {n: base64.b64encode((out / f"{n}.png").read_bytes()).decode() for n in ("original", "clone")
             if (out / f"{n}.png").exists()}
@@ -91,7 +92,7 @@ async def compare_image(out: Path) -> None:
                       f"border:1px solid #ddd' src='data:image/png;base64,{imgs[n]}'></div>"
                       for n, label in (("original", "Trang gốc"), ("clone", "Bản clone"))) + "</body>")
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
+        browser = await launch_chromium(pw)
         page = await browser.new_page(viewport={"width": 1272, "height": 800})
         await page.set_content(html, wait_until="load")
         await page.screenshot(path=str(out / "compare.jpg"), full_page=True, type="jpeg", quality=80)

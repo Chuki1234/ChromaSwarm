@@ -97,6 +97,40 @@ requestAnimationFrame(frame);
 </script>'''
 
 
+def test_native_bootstrap_runs_before_freeze_and_transfers_timers_to_stepped_clock(tmp_path):
+    from playwright.async_api import async_playwright
+    from chromaswarm.clone.visual_clock import STEP_CLOCK
+    path=tmp_path/'native.html'
+    path.write_text('''<h1>Native bootstrap</h1><script>
+window.framesSeen=0;window.ticks=0;
+function draw(){framesSeen++;requestAnimationFrame(draw)}requestAnimationFrame(draw);
+window.intervalId=setInterval(()=>ticks++,20);
+</script>''')
+    async def run():
+        async with async_playwright()as pw:
+            browser=await pw.chromium.launch()
+            try:
+                context=await browser.new_context()
+                await context.add_init_script('window.__chromaNativeBootstrap=true;'+STEP_CLOCK)
+                page=await context.new_page();await page.goto(path.as_uri());await asyncio.sleep(.12)
+                before=await page.evaluate('({frames:framesSeen,ticks,now:performance.now()})')
+                await page.evaluate('__cvClock.freeze()')
+                frozen=await page.evaluate('({frames:framesSeen,ticks,now:performance.now()})')
+                await asyncio.sleep(.1)
+                after=await page.evaluate('({frames:framesSeen,ticks,now:performance.now()})')
+                await page.evaluate('__cvClock.step(40)')
+                stepped=await page.evaluate('({frames:framesSeen,ticks,now:performance.now()})')
+                await page.evaluate('clearInterval(intervalId);__cvClock.step(100)')
+                stopped=await page.evaluate('ticks')
+                return before,frozen,after,stepped,stopped
+            finally:await browser.close()
+    before,frozen,after,stepped,stopped=asyncio.run(run())
+    assert before['frames']>0 and before['ticks']>0
+    assert frozen==after
+    assert stepped['frames']==after['frames']+1 and stepped['ticks']>after['ticks']
+    assert stepped['now']==after['now']+40 and stopped==stepped['ticks']
+
+
 def test_real_2d_capture_detects_wrong_internal_size_and_replays_motion(tmp_path):
     original, copy = tmp_path/'source.html', tmp_path/'copy.html'
     original.write_text(CANVAS.replace('SIZE', '50'))

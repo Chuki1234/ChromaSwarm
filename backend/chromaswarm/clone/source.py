@@ -1,7 +1,8 @@
 """Capture a rendered document and its public browser resources, like saving DevTools' DOM/network output.
 
 This is a frontend bundle, not server source code. Missing resources are explicit in the manifest.
-No cookies, authorization headers, browser storage or credentials are exported.
+No authentication cookies, authorization headers, browser storage or credentials are exported.
+An explicitly selected public experience option may be recomposed locally; no cookie jar is copied.
 
 Where a file is saved is where the rebuilt app serves it:
 * the page's own origin, a plain path: `root/<path>` → `/<path>`, so the original scripts find their files
@@ -23,8 +24,9 @@ import mimetypes
 import re
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
@@ -55,7 +57,8 @@ def record_source_responses(page) -> None:
     Never retain API payloads, cookies or authorization headers. Partial video responses are re-fetched.
     """
     cache = {'bodies': {}, 'bytes': 0, 'pending': set(), 'image_accept': None,
-             'document': None, 'document_request': None, 'backend_reads': set()}
+             'document': None, 'document_request': None, 'backend_reads': set(),
+             'requests': set(), 'activity': time.monotonic()}
     page._cs_source_capture = cache
 
     async def save(response):
@@ -75,7 +78,10 @@ def record_source_responses(page) -> None:
                 except Exception:
                     pass
             return
-        asset_json = request.resource_type in ('fetch','xhr') and path.endswith('.json') and '/api/' not in path
+        if request.method!='GET':
+            return
+        json_read=request.resource_type in ('fetch','xhr') and (path.endswith('.json') or mime=='application/json' or mime.endswith('+json'))
+        asset_json = json_read and '/api/' not in path
         if response.status != 200 or not (request.resource_type in LINKED_TYPES or FETCH_ASSET.search(path)
                                            or mime.startswith(('image/','font/','audio/','video/')) or asset_json):
             return
@@ -92,6 +98,8 @@ def record_source_responses(page) -> None:
                 if not isinstance(doc, dict) or not (all(k in doc for k in ('layers','fr','w','h'))
                      or isinstance(doc.get('asset'),dict) and doc['asset'].get('version')
                      or isinstance(doc.get('metadata'),dict) and doc['metadata'].get('type') in ('Object','Geometry')):
+                    if urlsplit(response.url).netloc==urlsplit(page.url).netloc:
+                        cache['backend_reads'].add(path)  # extensionless flags/config/API: metadata only
                     return  # Lottie/glTF/Three assets only, not arbitrary JSON API data
             key = response.url.split('#')[0]
             previous = cache['bodies'].get(key)
@@ -101,10 +109,39 @@ def record_source_responses(page) -> None:
             pass  # unloaded/streaming responses remain explicit fetches in capture_source
 
     def queue(response):
+        cache['activity'] = time.monotonic()
         task = asyncio.create_task(save(response))
         cache['pending'].add(task)
         task.add_done_callback(cache['pending'].discard)
     page.on('response', queue)
+    def requested(request):
+        path = urlsplit(request.url).path
+        if request.resource_type in LINKED_TYPES or FETCH_ASSET.search(path):
+            cache['requests'].add(request)
+            cache['activity'] = time.monotonic()
+    def finished(request):
+        cache['requests'].discard(request)
+        cache['activity'] = time.monotonic()
+    page.on('request', requested)
+    page.on('requestfinished', finished)
+    page.on('requestfailed', finished)
+
+
+async def drain_source_responses(page, timeout: float = 5) -> dict:
+    """Allow click-triggered requests to start and bodies to finish, without waiting on endless APIs.
+
+    Playwright's cached ``networkidle`` load state can already be satisfied when a click resolves.
+    Waiting only on response tasks at that instant misses requests whose response has not arrived yet.
+    """
+    cache = getattr(page, '_cs_source_capture', {})
+    deadline = time.monotonic() + timeout
+    earliest = time.monotonic() + .3
+    while time.monotonic() < deadline:
+        await asyncio.sleep(.05)
+        if (time.monotonic() >= earliest and not cache.get('requests') and not cache.get('pending')
+                and time.monotonic() - cache.get('activity', 0) >= .2):
+            break
+    return cache
 
 
 def saved_segment(part: str) -> str:
@@ -132,7 +169,10 @@ def asset_name(url: str) -> str:
 def root_path(url: str, page_url: str) -> str | None:
     """The path a file of the page's own origin keeps in the rebuilt app, or None when it cannot keep it."""
     u, page = urlsplit(url), urlsplit(page_url)
-    if (u.scheme, u.netloc) != (page.scheme, page.netloc) or u.query:
+    # Next's dpl parameter is a deployment cache key, not a distinct public asset route.
+    # Preserve real image-transform/content query parameters under their hashed addresses.
+    if (u.scheme, u.netloc) != (page.scheme, page.netloc) or (u.query and
+            any(key!='dpl'for key,_ in parse_qsl(u.query,keep_blank_values=True))):
         return None
     parts = [p for p in u.path.split('/') if p]
     if not parts or u.path.endswith('/') or parts[0] in OWNED or '.' not in parts[-1]:
@@ -336,22 +376,23 @@ async def merge_runtime_assets(page, out: Path) -> dict:
     manifest_path = out / 'SOURCE_MANIFEST.json'
     if not manifest_path.is_file():
         return {'added':0,'files':[]}
-    cache = getattr(page, '_cs_source_capture', {})
-    if cache.get('pending'):
-        await asyncio.wait(list(cache['pending']), timeout=5)
+    cache = await drain_source_responses(page)
     manifest = json.loads(manifest_path.read_text())
     mapping = {r['url']:r['file']for r in manifest['resources']}
     new = []
+    planned_bytes = manifest['bytes']
     for url, (data,mime) in cache.get('bodies', {}).items():
-        if url in mapping or len(mapping)>=MAX_FILES or len(data)>MAX_FILE or manifest['bytes']+len(data)>MAX_TOTAL:
+        if url in mapping or len(mapping)>=MAX_FILES or len(data)>MAX_FILE or planned_bytes+len(data)>MAX_TOTAL:
             continue
         kept = root_path(url, manifest['url'])
         name = f'{ROOT_DIR}/{kept}' if kept else asset_name(url)
         if not Path(name).suffix:
             name += mimetypes.guess_extension(mime) or '.bin'
+        if (out / name).exists():
+            continue
         mapping[url] = name
         new.append((url,name,data,mime))
-        manifest['bytes'] += len(data)
+        planned_bytes += len(data)
     prefixes = script_prefixes(mapping)
     added = []
     for url,name,data,mime in new:
@@ -372,6 +413,7 @@ async def merge_runtime_assets(page, out: Path) -> dict:
             continue
         target.parent.mkdir(parents=True,exist_ok=True)
         target.write_bytes(data)
+        manifest['bytes'] += len(data)
         manifest['resources'].append({'url':url,'file':name,'mime':mime})
         added.append(name)
     manifest['assets'] = len(manifest['resources'])
@@ -562,6 +604,11 @@ async def capture_source(page, out: Path, boxes: dict[str, dict], *, experience:
                     && raw.querySelector('h1')?.textContent?.trim()===headline && scripts.length
                     && scripts.every(s=>urls.includes(new URL(s.getAttribute('src'),document.baseURI).href)) ? html : null;
                 }''', {'html': candidate, 'urls': list(mapping)})
+    public_mapping={url:local_url(name)for url,name in mapping.items()}
+    for url,name in mapping.items():
+        if name.startswith(ROOT_DIR+'/'):
+            u=urlsplit(url)
+            public_mapping.setdefault(urlunsplit((u.scheme,u.netloc,u.path,'','')),local_url(name))
     document = await page.evaluate(r'''({mapping,boxes,inline,canvases,scriptPrefixes,sections,dead,bootstrap}) => {
       const root=bootstrap ? new DOMParser().parseFromString(bootstrap,'text/html').documentElement : document.documentElement.cloneNode(true);
       const live=[...document.querySelectorAll('*')], src=bootstrap ? [root,...root.querySelectorAll('*')] : live, dst=[root,...root.querySelectorAll('*')];
@@ -613,7 +660,7 @@ async def capture_source(page, out: Path, boxes: dict[str, dict], *, experience:
       marker.textContent=`(${sections})(${JSON.stringify(marks).replace(/</g,'\\u003c')},${innerWidth})`;
       root.querySelector('body')?.appendChild(marker);
       return '<!DOCTYPE html>\n'+root.outerHTML;
-    }''', {'mapping': {url: local_url(name) for url, name in mapping.items()}, 'boxes': boxes, 'inline': resources['inline'], 'canvases': canvases, 'sections': SECTIONS_JS, 'bootstrap': bootstrap, 'dead': [f['url'] for f in failures], 'scriptPrefixes': {prefix: local for (host, prefix), local in root_prefixes.items() if host == f'{urlsplit(base).scheme}://{urlsplit(base).netloc}'}})
+    }''', {'mapping': public_mapping, 'boxes': boxes, 'inline': resources['inline'], 'canvases': canvases, 'sections': SECTIONS_JS, 'bootstrap': bootstrap, 'dead': [f['url'] for f in failures], 'scriptPrefixes': {prefix: local for (host, prefix), local in root_prefixes.items() if host == f'{urlsplit(base).scheme}://{urlsplit(base).netloc}'}})
     document = rewrite_next_flight(document, {prefix:local for (host,prefix),local in root_prefixes.items()
                                             if host == f'{urlsplit(base).scheme}://{urlsplit(base).netloc}'})
     preferences = (experience or {}).get('public_preferences', [])
@@ -657,7 +704,7 @@ async def capture_linked(page_url: str, paths: list[str], out: Path, snapshot: d
     have = {r['url'] for r in manifest['resources']} | {f['url'] for f in manifest['failures']}
     added, opened = 0, []
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
+        browser = await launch_chromium(pw)
         try:
             for path in paths[:MAX_LINKED]:
                 page = await browser.new_page(viewport=frame.viewport())

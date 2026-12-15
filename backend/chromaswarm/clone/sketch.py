@@ -490,13 +490,14 @@ async def check_reading(url: str, boxes: dict[str, dict], comps: dict[str, list[
                         vision=None, experience: str | None = None) -> dict:
     """Sketch what was read, find reading gaps against the real page, measure them again (B2); what is
     still not read is cropped and named by the vision model (`vision`: JSONChat), or kept as a block."""
+    from chromaswarm.clone.browser import launch_chromium
     from playwright.async_api import async_playwright
 
     from chromaswarm.clone.components import measure_reference
     out_dir.mkdir(parents=True, exist_ok=True)
     comps = {k: [dict(c) for c in v] for k, v in comps.items()}
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
+        browser = await launch_chromium(pw)
         try:
             page = await browser.new_page(viewport={"width": frame.width(), "height": frame.height()})
             from chromaswarm.clone.reference_page import open_reference

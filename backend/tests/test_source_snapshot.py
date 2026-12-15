@@ -67,6 +67,8 @@ def serve(folder):
 def test_a_file_keeps_its_own_address_only_when_the_rebuilt_app_can_serve_it():
     page = "https://a.test/"
     assert root_path("https://a.test/assets/x-Ab1.js", page) == "assets/x-Ab1.js"
+    assert root_path("https://a.test/static/logo.svg?dpl=release-1",page)=="static/logo.svg"
+    assert root_path("https://a.test/static/logo.svg?dpl=release-1&w=200",page)is None
     for url in ("https://cdn.test/assets/x.js", "https://a.test/img?w=2", "https://a.test/_next/static/x.js",
                 "https://a.test/api/data", "https://a.test/", "https://a.test/a/%2e%2e/x.js", "https://a.test/reference/x.js"):
         assert root_path(url, page) is None, url

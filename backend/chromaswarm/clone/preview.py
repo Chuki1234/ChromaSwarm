@@ -10,6 +10,7 @@ import base64
 import contextlib
 from collections import OrderedDict
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm.playwright_engine.style_dna_scraper import goto_ready
@@ -30,7 +31,7 @@ async def page_preview(url: str, width: int = 1280, height: int = 800) -> PagePr
         _cache.move_to_end(url)
         return _cache[url]
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
+        browser = await launch_chromium(pw)
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
             await goto_ready(page, url, 25_000, 10_000)

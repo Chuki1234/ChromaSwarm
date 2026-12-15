@@ -11,6 +11,7 @@ import json
 import time
 from pathlib import Path
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm.clone.visual_clock import STEP_CLOCK
@@ -200,7 +201,7 @@ async def audit_urls(reference_url: str, built_url: str, out: Path, *, targets: 
                            'scope':'post-ready timeline; loading/entrance before readiness not certified'if prepare else 'stepped from initial load'}
     started=time.monotonic()
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
+        browser = await launch_chromium(pw)
         try:
             for viewport in viewports:
                 applicable = [h for h in hints if h.get('measured_width', viewport[0]) == viewport[0]]

@@ -27,13 +27,14 @@ import re
 import shutil
 from pathlib import Path
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
 
 log = logging.getLogger(__name__)
 
-LAUNCH_ARGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
+LAUNCH_ARGS = []  # Prefer the native renderer; report unsupported GPU/codec behavior explicitly.
 MAX_SCENE_BYTES = 30 * 1024 * 1024
 SAMPLE_MS = 4000
 STEP_MS = 100
@@ -241,7 +242,7 @@ async def capture_scenes(url: str, models: list[dict], out_dir: Path, *, sample_
     splines: list[str] = []
     found: list[dict] = []
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(args=LAUNCH_ARGS)
+        browser = await launch_chromium(pw,args=LAUNCH_ARGS)
         try:
             context = await browser.new_context(viewport=frame.viewport())
             await context.add_init_script(script=INIT_JS)

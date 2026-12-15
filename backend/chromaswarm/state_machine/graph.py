@@ -1288,6 +1288,9 @@ def build_graph(deps: Deps | None = None, checkpointer=None):
             except Exception as exc:
                 log.exception('Native experience audit failed')
                 report = {'status':'unverified','failures':[],'unverified':[{'reason':str(exc)[:400]}]}
+            if (report.get('asset_discovery')or{}).get('added',0)>0 and p.clone.runtime_asset_rounds>=2:
+                report.setdefault('unverified',[]).append({'reason':'Runtime asset rebuild budget exhausted; new resources are not yet imported'})
+                if report['status']=='observed':report['status']='unverified'
             p.clone.native_audit_runs += 1
             p.clone.native_experience = {k:report[k]for k in ('status','asset_discovery','artifact')if k in report}
             for key in ('failures','unverified'):
