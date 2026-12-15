@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 from difflib import SequenceMatcher
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import Page, async_playwright
 from pydantic import BaseModel
 
@@ -94,7 +95,7 @@ async def snapshot_url(url: str, width: int | None = None, height: int | None = 
                        screenshot_to: str | None = None) -> Snapshot:
     width, height = width or frame.width(), height or frame.height()
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
+        browser = await launch_chromium(pw)
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
             await open_settled(page, url)

@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm import frame
@@ -296,7 +297,7 @@ async def inspect_reference(url: str, boxes: dict, out: Path, *, headed: bool | 
             if tab:
                 page = tab
             else:
-                browser = await pw.chromium.launch(headless=not headed)
+                browser = await launch_chromium(pw,headless=not headed)
                 page = await browser.new_page(viewport=frame.viewport())
             await page.add_init_script(CONTEXT_HOOK)
             from chromaswarm.clone.reference_page import open_reference

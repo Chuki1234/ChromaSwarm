@@ -286,9 +286,11 @@ class ReferencePage:
         raise AssertionError('unreachable')
 
     def report(self) -> dict:
+        browser = getattr(getattr(self.page,'context',None),'browser',None)
         return {'status':'verified', 'selected':self.expected, 'document':self.state.get('document'),
                 'url':self.state.get('url'), 'events':list(self.events),
                 'public_preferences':list(self.public_preferences),
+                'browser':getattr(browser,'_cs_launch',{}),
                 'scope':'document and experience consistency; not pixel or motion acceptance'}
 
 

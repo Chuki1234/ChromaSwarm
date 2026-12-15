@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import Browser, Page, Playwright, async_playwright
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from pydantic import BaseModel
 
 from chromaswarm import frame
@@ -120,6 +121,7 @@ class _Session:
     # Designer passes (Clone): wireframe (greys + skeleton copy) -> colour -> content. Photos wait for content.
     wireframe: bool = False
     source_snapshot: bool = False
+    clone_mode: bool = False
     source_sections: list[str] = field(default_factory=list)  # the saved page's sections that are built
     source_missing: set[str] = field(default_factory=set)  # paths the original itself fails to serve
     source_backend_reads: set[str] = field(default_factory=set)  # observed GET endpoints, payloads excluded
@@ -294,6 +296,7 @@ export async function GET() {
     async def start_app(self, session: str, project: str, spec: DesignSpec, route: str = "/",
                         photos: list[str] | None = None) -> str:
         s = self._s(session)
+        s.clone_mode = spec.inputs.clone
         s.photos = list(photos or [])
         uploads = self.root / session / "uploads"  # the user's own photos (Clone B4), served from /images/
         if uploads.is_dir():
@@ -365,6 +368,14 @@ export async function GET() {
         s = self._s(session)
         if s.page or not (s.workspace.root / "package.json").is_file():
             return None
+        captured = s.workspace.root / 'public/reference/SOURCE_MANIFEST.json'
+        if captured.is_file():
+            manifest = json.loads(captured.read_text())
+            s.source_snapshot = s.clone_mode = True
+            s.source_url = manifest.get('url','')
+            s.source_sections = manifest.get('sections',[])
+            s.source_experience = manifest.get('experience',{})
+            s.source_backend_reads = set(manifest.get('backend_reads',[]))
         target = urlparse(url)
         s.route = target.path or "/"
         await s.workspace.install(Step.B9_DEVELOP)  # restarting the server the build step started
@@ -390,7 +401,9 @@ export async function GET() {
                 s.browser_note = tabs.user_browser.note()
             if s.browser is None or not s.browser.is_connected():
                 # A visible window that opens at the frame (the viewport + the browser frame), at the top-left of the screen
-                s.browser = await s.pw.chromium.launch(
+                from chromaswarm.clone.browser import launch_chromium
+                launch = (lambda **opts: launch_chromium(s.pw,**opts)) if s.source_snapshot or s.clone_mode else s.pw.chromium.launch
+                s.browser = await launch(
                     headless=not self.headed,
                     args=[f"--window-size={frame.width()},{frame.height() + 100}", "--window-position=0,0"] if self.headed else [])
             page = await (s.browser.new_page(no_viewport=True) if self.headed
@@ -407,7 +420,11 @@ export async function GET() {
         if s.checker is None or not s.checker.is_connected():
             if s.pw is None:
                 s.pw = await async_playwright().start()
-            s.checker = await s.pw.chromium.launch(headless=True)
+            if s.source_snapshot or s.clone_mode:
+                from chromaswarm.clone.browser import launch_chromium
+                s.checker = await launch_chromium(s.pw,headless=True)
+            else:
+                s.checker = await s.pw.chromium.launch(headless=True)
         return s.checker
 
     async def release_checks(self, session: str) -> None:
@@ -809,6 +826,19 @@ export async function GET() {
             return ref
         return None
 
+    async def _network_quiet(self, s: _Session) -> bool:
+        """Continuous source video/polling is not document readiness. Asset/runtime QA still applies."""
+        if not s.source_snapshot:
+            await s.page.wait_for_load_state('networkidle')
+            return True
+        try:
+            await s.page.wait_for_load_state('networkidle',timeout=1500)
+            return True
+        except PlaywrightTimeout:
+            warning={'kind':'continuous-network','scope':'Global networkidle not reached; document, section, asset and visual gates remain required.'}
+            if warning not in s.network_warnings:s.network_warnings.append(warning)
+            return False
+
     async def _home(self, s: _Session, **options: Any) -> None:
         """The built page, freshly loaded. A click may have taken the tab to another address (a saved original
         page routes to its own other pages, which the rebuild does not have): then go back, not reload."""
@@ -1015,7 +1045,7 @@ export async function GET() {
         s.network_warnings.clear()
         await self._home(s)
         await self._ready_build(s)
-        await s.page.wait_for_load_state("networkidle")
+        await self._network_quiet(s)
         await self._sections_drawn(s)
         present = await s.page.evaluate(
             "() => [...document.querySelectorAll('[data-swarm-section]')].map(e => e.getAttribute('data-swarm-section'))")
@@ -1096,7 +1126,7 @@ export async function GET() {
         s = await self._ensure_page(session)
         assert s.page and s.overlay
         await self._home(s)
-        await s.page.wait_for_load_state("networkidle")
+        await self._network_quiet(s)
         await self._ready_build(s)
         await self._wait_for_heal_css(s)
         await self._sections_drawn(s)
@@ -1410,6 +1440,8 @@ export async function GET() {
                 self._write_match(s)
             await ov.hud(None)
             await ov.master(False)
+            if source_guard:
+                await source_guard.assert_same(source_guard.state)
             total = cmp.page_score(results)
             return {"total": total, "sections": [r.model_dump() for r in results], "tuned": tuned}
         finally:

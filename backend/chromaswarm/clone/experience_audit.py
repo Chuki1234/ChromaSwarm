@@ -7,6 +7,7 @@ The report can disprove a working clone; it cannot certify every frame from a fi
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import json
 import math
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from chromaswarm.clone.browser import launch_chromium
 from playwright.async_api import async_playwright
 
 from chromaswarm.clone.reference_page import open_reference
@@ -26,6 +28,8 @@ HOOK = r'''(() => {
  window.__chromaExperienceContexts=contexts;
  HTMLCanvasElement.prototype.getContext=function(kind,...args){const ctx=get.call(this,kind,...args);
   if(ctx&&!contexts.has(this)){const info={kind,draws:0};contexts.set(this,info);
+   if(kind==='webgl'||kind==='webgl2'){const ext=ctx.getExtension('WEBGL_debug_renderer_info');
+    info.renderer=ctx.getParameter(ext?ext.UNMASKED_RENDERER_WEBGL:ctx.RENDERER)}
    for(const name of kind==='2d'?['drawImage','fillRect']:['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced']){
     const fn=ctx[name];if(typeof fn==='function')ctx[name]=function(...v){info.draws++;return fn.apply(this,v)};
    }}return ctx;};
@@ -51,7 +55,7 @@ FACTS = r'''() => {
        dialogs:[...document.querySelectorAll('[role="dialog"],dialog')].filter(visible).map(e=>name(e))},
    headings:[...document.querySelectorAll('h1,h2')].map(e=>({text:name(e),box:box(e),opacity:getComputedStyle(e).opacity})),
    canvases:[...document.querySelectorAll('canvas')].filter(visible).map(e=>({selector:selector(e),box:box(e),context:window.__chromaExperienceContexts.get(e)||null})),
-   media:[...document.querySelectorAll('video')].map(e=>({src:e.currentSrc,ready:e.readyState,time:e.currentTime,paused:e.paused})),
+   media:[...document.querySelectorAll('video')].map(e=>({selector:selector(e),src:e.currentSrc,ready:e.readyState,time:e.currentTime,paused:e.paused,error:e.error?.code||null})),
    live:[...document.querySelectorAll('[aria-live],[role="status"]')].map(e=>e.textContent.trim().slice(0,300)),controls,
    links:[...document.querySelectorAll('a[href]')].filter(visible).map(e=>({selector:selector(e),name:name(e),href:e.href,scroll_y:scrollY}))};
 }'''
@@ -71,6 +75,55 @@ def checkpoints(height: float, viewport_height: int, boxes=(), budget: int = 40)
     ordered=sorted(points)
     if len(ordered)<=budget:return ordered
     return sorted({ordered[round(i*(len(ordered)-1)/(budget-1))]for i in range(budget)})
+
+
+def navigation_targets(links, origin, budget=8):
+    """Public, read-only internal navigation only; no action URLs, downloads, auth or query mutations."""
+    base=urlsplit(origin);seen=set();selected=[]
+    for link in links:
+        u=urlsplit(link['href'])
+        if ((u.scheme,u.netloc)!=(base.scheme,base.netloc) or u.query or u.fragment
+                or u.path==base.path or re.search(r'/(?:api|auth|login|logout|sign-?in|sign-?up|register|checkout|cart|buy|delete|remove|unsubscribe)(?:/|$)',u.path,re.I)
+                or re.search(r'\.[A-Za-z0-9]{1,5}$',u.path) or u.path in seen):
+            continue
+        seen.add(u.path);selected.append({**link,'path':u.path})
+    return selected[:budget],selected[budget:]
+
+
+async def navigate_link(context, url, link, out, index, expected):
+    """Operate a real anchor in an isolated page so one navigation cannot contaminate scroll probes."""
+    page=await context.new_page();page.set_default_timeout(4000)
+    result={'path':link['path'],'name':link['name'],'status':'unverified'}
+    responses=[]
+    page.on('response',lambda r:responses.append(r.status)if r.request.resource_type=='document'else None)
+    try:
+        async with asyncio.timeout(45):
+            await open_reference(page,url,expected=expected,timeout=30)
+            anchor=page.locator('a[href]').filter(has_text=link['name']) if link['name'] else page.locator('a[href]')
+            # Select by destination as well as text, never an arbitrary CTA with a similar label.
+            href=await anchor.evaluate_all('(es,path)=>es.filter(e=>new URL(e.href).pathname===path).map(e=>e.getAttribute("href"))',link['path'])
+            if not href:raise ValueError('Navigation anchor missing')
+            target=page.locator('a[href='+json.dumps(href[0])+']').first
+            await target.evaluate(REVEAL,timeout=2500)
+            if await target.get_attribute('target')=='_blank':
+                result['reason']='new-tab navigation is outside this probe';return result
+            await target.click(timeout=4000);await asyncio.sleep(1)
+            await page.wait_for_load_state('domcontentloaded',timeout=10000)
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state('networkidle',timeout=3000)
+            facts=await page.evaluate(FACTS)
+            actual=urlsplit(page.url);base=urlsplit(url)
+            result.update(url=page.url,path_actual=actual.path,http_status=responses[-1]if responses else None,
+                          heading=[h['text']for h in facts['headings']],image=f'navigation-{index:02d}.jpg')
+            await page.screenshot(path=str(out/result['image']),type='jpeg',quality=82,timeout=5000)
+            if actual.netloc!=base.netloc:raise ValueError('Navigation escaped preview/source origin')
+            if actual.path!=link['path']:raise ValueError('Navigation reached another route')
+            if responses and responses[-1]>=400:raise ValueError(f'HTTP {responses[-1]}')
+            if not facts['headings']:raise ValueError('Destination has no observable heading')
+            result['status']='observed'
+    except Exception as exc:result['reason']=str(exc)[:300]
+    finally:await page.close()
+    return result
 
 
 async def wheel_to(page, target: float, gain: float, *, step: int = 60):
@@ -108,9 +161,9 @@ async def locate(page, control):
 
 async def capture_page(browser, url, out, *, expected=None, points=None, controls=None, boxes=(),
                        control_budget=32, page_budget=420, on_resources=None, built=False,
-                       viewport=(1440,900)):
+                       viewport=(1440,900), links=None, navigation_budget=8):
     out.mkdir(parents=True,exist_ok=True)
-    report={'url':url,'status':'unverified','frames':[],'interactions':[],'links':[],
+    report={'url':url,'status':'unverified','frames':[],'interactions':[],'links':[],'navigations':[],
             'page_errors':[],'network_errors':[],'unverified':[]}
     started=time.monotonic()
     def save():(out/'capture.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
@@ -133,6 +186,13 @@ async def capture_page(browser, url, out, *, expected=None, points=None, control
             report['wheel']=await calibrate(page)
             initial=await page.evaluate(FACTS);report['initial']=initial
             targets=points if points is not None else checkpoints(initial['height'],viewport[1],boxes)
+            if points is None:
+                complete=checkpoints(initial['height'],viewport[1],boxes,budget=10000)
+                omitted=sorted(set(complete)-set(targets))
+                if omitted:report['unverified'].append({'reason':'scroll checkpoint budget exceeded','omitted_scroll_y':omitted})
+                # Return through the pinned first scene, checking animations reverse with the scroll.
+                end=max(targets)
+                targets += sorted({min(end,viewport[1]*2),min(end,viewport[1]),0},reverse=True)
             for i,target in enumerate(targets):
                 await ref.assert_same(ref.state)
                 await wheel_to(page,min(target,max(0,initial['height']-viewport[1])),report['wheel']['gain'])
@@ -191,6 +251,11 @@ async def capture_page(browser, url, out, *, expected=None, points=None, control
             left=await page.evaluate(FACTS)
             report['keyboard']={'before':before['live'],'right':right['live'],'left':left['live']}
             await ref.assert_same(ref.state)
+            queue,omitted=navigation_targets(report['links'],url,navigation_budget) if links is None else (links,[])
+            report['navigation_inventory']=queue
+            if omitted:report['unverified'].append({'reason':'navigation budget exceeded','paths':[v['path']for v in omitted]})
+            for i,link in enumerate(queue):
+                report['navigations'].append(await navigate_link(context,url,link,out,i,expected));save()
             report['status']='observed'
     except Exception as exc:
         report['unverified'].append({'reason':str(exc)[:500]})
@@ -209,13 +274,28 @@ async def capture_page(browser, url, out, *, expected=None, points=None, control
 
 def compare(source, built) -> dict:
     failures=[];unverified=[*source.get('unverified',[]),*built.get('unverified',[])]
+    for side,r in [('source',source),('built',built)]:
+        if not r.get('frames'):unverified.append({'reason':'no scroll evidence','side':side})
+        if r.get('status','observed')!='observed':unverified.append({'reason':'native capture incomplete','side':side})
+        wheel=r.get('wheel')
+        if wheel and not wheel.get('verified') and r.get('initial',{}).get('height',0)>r.get('initial',{}).get('viewport',[0,0])[1]+5:
+            unverified.append({'reason':'wheel calibration failed','side':side})
     for a,b in zip(source['frames'],built['frames']):
         if abs(a['facts']['scroll_y']-b['facts']['scroll_y'])>5:
             failures.append({'kind':'scroll-position','source':a['facts']['scroll_y'],'built':b['facts']['scroll_y']})
         generated={c['selector']:c for c in b['facts']['canvases']}
+        videos={v['selector']:v for v in b['facts'].get('media',[])}
+        for original in a['facts'].get('media',[]):
+            if original['ready']>=2 and not original['paused']:
+                candidate=videos.get(original['selector'])
+                if not candidate or candidate['ready']<2 or candidate.get('error') or candidate['paused']:
+                    failures.append({'kind':'video-playback','selector':original['selector'],'scroll_y':a['facts']['scroll_y']})
         for canvas in a['facts']['canvases']:
             ctx=canvas.get('context')or{}
-            if ctx.get('kind')in('webgl','webgl2','webgpu')and ctx.get('draws',0)>0:
+            if not ctx or ctx.get('kind')=='webgpu':
+                unverified.append({'reason':'canvas draw activity is not instrumented','selector':canvas['selector'],
+                                   'renderer':ctx.get('kind')})
+            if ctx.get('kind')in('2d','webgl','webgl2')and ctx.get('draws',0)>0:
                 match=generated.get(canvas['selector'])
                 if match is None:
                     unverified.append({'reason':'source canvas selector unresolved','selector':canvas['selector']})
@@ -225,6 +305,7 @@ def compare(source, built) -> dict:
                 elif not (match.get('context')or{}).get('draws'):
                     failures.append({'kind':'inactive-renderer','selector':canvas['selector'],'scroll_y':a['facts']['scroll_y']})
     if len(source['frames'])!=len(built['frames']):unverified.append({'reason':'scroll sequence incomplete'})
+    if len(source['interactions'])!=len(built['interactions']):unverified.append({'reason':'interaction sequence incomplete'})
     for a,b in zip(source['interactions'],built['interactions']):
         if a['status']!='observed':
             unverified.append({'reason':'source interaction not activated','name':a['name']});continue
@@ -243,6 +324,12 @@ def compare(source, built) -> dict:
                              'built':b.get('facts',{}).get('ui')})
     if source.get('keyboard')!=built.get('keyboard'):
         failures.append({'kind':'keyboard-live-state','source':source.get('keyboard'),'built':built.get('keyboard')})
+    for a,b in zip(source.get('navigations',[]),built.get('navigations',[])):
+        if a['status']!='observed':unverified.append({'reason':'source navigation not verified','path':a['path']})
+        elif b['status']!='observed' or a.get('heading')!=b.get('heading'):
+            failures.append({'kind':'navigation','path':a['path'],'source':a,'built':b})
+    if len(source.get('navigations',[]))!=len(built.get('navigations',[])):
+        unverified.append({'reason':'navigation sequence incomplete'})
     if built.get('page_errors'):failures.append({'kind':'pageerror','errors':built['page_errors']})
     return {'status':'failed'if failures else 'unverified'if unverified else 'observed',
             'failures':failures,'unverified':unverified,'exact_pixels':False,
@@ -250,16 +337,17 @@ def compare(source, built) -> dict:
 
 
 async def audit_urls(reference_url, built_url, out: Path, *, expected=None, boxes=(), on_resources=None,
-                     headed=False, control_budget=32, page_budget=420,viewport=(1440,900),points=None):
+                     headed=False, control_budget=32, page_budget=420,viewport=(1440,900),points=None,navigation_budget=8):
     out.mkdir(parents=True,exist_ok=True)
     async with async_playwright() as pw:
-        browser=await pw.chromium.launch(headless=not headed)
+        browser=await launch_chromium(pw,headless=not headed)
         try:
             source=await capture_page(browser,reference_url,out/'source',expected=expected,boxes=boxes,
-                        control_budget=control_budget,page_budget=page_budget,on_resources=on_resources,viewport=viewport,points=points)
+                        control_budget=control_budget,page_budget=page_budget,on_resources=on_resources,viewport=viewport,points=points,navigation_budget=navigation_budget)
             built=await capture_page(browser,built_url,out/'built',expected=expected,built=True,
                         points=[f['target_y']for f in source['frames']],controls=source.get('control_inventory',[]),
-                        control_budget=control_budget,page_budget=page_budget,viewport=viewport)
+                        control_budget=control_budget,page_budget=page_budget,viewport=viewport,
+                        links=source.get('navigation_inventory',[]),navigation_budget=navigation_budget)
         finally:await browser.close()
     result={**compare(source,built),'source':source,'built':built,
             'method':'calibrated native wheel + actual scrollY + WebGL draws + native hover/click/keyboard',
@@ -286,6 +374,6 @@ def render_report(report):
            f"Sai khác: {len(report.get('failures',[]))}; chưa kiểm chứng: {len(report.get('unverified',[]))}.",'']
     for key in ('source','built'):
         r=report.get(key,{})
-        lines.append(f"- {key}: {len(r.get('frames',[]))} mốc; {len(r.get('interactions',[]))} thao tác; {r.get('status','unverified')}.")
+        lines.append(f"- {key}: {len(r.get('frames',[]))} mốc; {len(r.get('interactions',[]))} thao tác; {len(r.get('navigations',[]))} điều hướng; {r.get('status','unverified')}.")
     lines+=['','```json',json.dumps({'failures':report.get('failures',[]),'unverified':report.get('unverified',[])},ensure_ascii=False,indent=2),'```']
     return '\n'.join(lines)+'\n'
