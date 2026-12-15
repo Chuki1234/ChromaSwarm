@@ -149,8 +149,8 @@
 
     /** Everything a click could legitimately change. */
     domSig() {
-      const aria = [...document.querySelectorAll("[aria-expanded],[aria-selected],[aria-pressed],[aria-checked],[aria-invalid]")]
-        .map(e => ["aria-expanded", "aria-selected", "aria-pressed", "aria-checked", "aria-invalid"].map(a => e.getAttribute(a)).join(","));
+      const aria = [...document.querySelectorAll("[aria-expanded],[aria-selected],[aria-pressed],[aria-checked],[aria-invalid],[aria-current]")]
+        .map(e => (e.textContent || "").trim().slice(0, 24) + "=" + ["aria-expanded", "aria-selected", "aria-pressed", "aria-checked", "aria-invalid", "aria-current"].map(a => e.getAttribute(a)).join(","));  // which one holds the state counts too
       const inputs = [...document.querySelectorAll("input, select, textarea")].map(e => e.type === "password" ? e.type : e.value);
       return [document.body.innerText.length, document.body.innerText.slice(0, 4000), aria.join(";"), inputs.join(";"),
         location.hash, document.querySelectorAll("[role=dialog]").length, document.body.querySelectorAll("*").length].join("¶");
@@ -192,6 +192,7 @@
         if (!visible(el) || inHScroller(el) || inFloating(el)) continue;
         const r = el.getBoundingClientRect();
         if (r.width >= vw - 1) continue;  // intentional full-bleed block
+        if (r.width <= 2 && r.height <= 2) continue;  // a visually hidden label (1px box) is read aloud, not seen
         if (r.left < min - 0.5 || r.right > vw - min + 0.5)
           out.push({ selector: cssPath(el), section: sectionOf(el), left: Math.round(r.left), right: Math.round(vw - r.right) });
       }

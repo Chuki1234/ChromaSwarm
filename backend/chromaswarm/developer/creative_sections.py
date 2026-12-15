@@ -131,7 +131,7 @@ def _picker(s: Section, c: PageCopy) -> str:
 def _title_count(s: Section, c: PageCopy) -> str:
     inner = f'''        <div className="row between">
           <h1 className="t-h1">Tất cả sản phẩm <span className="t-body muted">{len(c.items)} sản phẩm</span></h1>
-          <div className="row t-body sort"><Select id="sort-select" label="Sắp xếp" value={{sort}} options={{SORTS}} onChange={{(v) => {{
+          <div className="row t-body sort-box"><Select id="sort-select" label="Sắp xếp" value={{sort}} options={{SORTS}} onChange={{(v) => {{
             setSort(v);
             const u = new URL(window.location.href); u.searchParams.set("xep", v);
             window.history.replaceState(null, "", u);  // the grid (its own section) reads it
@@ -534,6 +534,21 @@ def _with_card_h2(render):
 
 
 _nx.BY_STRUCTURE["sidebar-grid-4"] = _with_card_h2(_nx.BY_STRUCTURE["sidebar-grid-4"])
+
+
+def _with_fresh_gallery(render):
+    """The gallery's tiles take the photos after the ones the hero and the story rows already show (they all index
+    the page's one photo list by tone): a project page never shows a photo twice."""
+    def wrapped(s: Section, c: PageCopy) -> str:
+        out = render(s, c)
+        if not c.mark:
+            return out
+        used = 1 + min(len(c.story), 3)
+        return out.replace("tone={i} />", f"tone={{i + {used}}} />", 1)
+    return wrapped
+
+
+_nx.BY_STRUCTURE["gallery"] = _with_fresh_gallery(_nx.BY_STRUCTURE["gallery"])
 # The app window can light any menu item (`on`, default 0 = as before), so a row's screen marks its own item.
 _nx.PRODUCT_PREVIEW_TSX = _nx.PRODUCT_PREVIEW_TSX.replace("label: string };", "label: string; on?: number };", 1).replace(
     "rows, label }: Props)", "rows, label, on = 0 }: Props)", 1).replace('i === 0 ? "is-on"', 'i === on ? "is-on"', 1)

@@ -1,7 +1,9 @@
 // Creative suite probe (qa/creative_suite.py): read-only measurements of a built page at the current width.
 // Returns geometry and counts only; the Python side turns them into pass / fail checks.
 (expect) => {
-  const vw = innerWidth, vh = innerHeight;
+  // The page's own width: the window less any scrollbar gutter the page reserves (`scrollbar-gutter: stable` takes
+  // 15px in a browser with classic scrollbars, whatever the host's mouse setting is when the browser starts).
+  const vw = document.documentElement.getBoundingClientRect().width, vh = innerHeight;
   const shown = (el) => {
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && +cs.opacity !== 0;

@@ -78,3 +78,24 @@ def test_words_inside_an_aria_control_are_not_a_clickable_div():
 
     found = asyncio.run(go())
     assert any("alone" in s for s in found) and not any("inside" in s for s in found)
+
+
+def test_a_button_that_is_the_current_item_changes_nothing_when_pressed_again():
+    """aria-current marks the item already chosen (settings group, lesson): pressing it again is no dead button, and
+    switching it changes the page's signature."""
+    html = ("<button id='a' aria-current='page'>Hồ sơ</button><button id='b' onclick=\"a.removeAttribute('aria-current');"
+            "this.setAttribute('aria-current','page')\">Gói</button>")
+
+    async def go():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            await page.set_content(html)
+            await SwarmOverlay.attach(page, instant=True)
+            before = await _probe(page, "domSig")
+            await page.click("#b")
+            after = await _probe(page, "domSig")
+            await browser.close()
+            return before != after
+
+    assert asyncio.run(go())

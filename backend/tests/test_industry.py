@@ -234,3 +234,42 @@ def test_a_shop_outside_food_never_speaks_of_dishes():
         return tsx + " ".join(i.name for i in copy.items) + copy.closing
     assert not re.search(r"\bmón\b", page("Web bán Gundam GunplaVN.net"))
     assert re.search(r"\bmón\b", page("Tiệm cơm nhà làm giao tận nơi, đồ ăn healthy"))
+
+
+def test_app_pages_have_one_h1_a_reason_for_every_disabled_slot_and_a_gallery_of_fresh_photos():
+    from chromaswarm.agents.planner import BLUEPRINTS
+    from chromaswarm.developer.nextjs import BY_ID, BY_STRUCTURE
+
+    def code(domain, page, structure=None, sid=None, prompt="Spa Lá Trà đặt lịch gội đầu dưỡng sinh"):
+        copy = build_copy(PipelineState(session_id="a", raw_prompt=prompt, domain=domain, selected_page=page, mode="creative"))
+        sec = next(s for s in BLUEPRINTS[page] if (s.structure == structure if structure else s.id == sid))
+        return (BY_ID.get(sec.id) or BY_STRUCTURE[sec.structure])(sec, copy), copy
+
+    booking, _ = code(Domain.BOOKING, "booking", "booking-flow")
+    assert "<h1" in booking and "<h2 className=\"t-h2\">Đặt lịch hẹn" not in booking
+    assert "<h3" not in booking  # no level skipped under the h1
+    assert booking.count('aria-describedby={day === null || full ? "bk-time-hint" : undefined}') == 1 and 'id="bk-time-hint"' in booking
+    mine, _ = code(Domain.BOOKING, "my-bookings", "data-table")
+    assert '<h1 className="t-h2">Lịch hẹn của bạn</h1>' in mine
+    recent, _ = code(Domain.SAAS, "dashboard", "data-table", prompt="Phần mềm quản lý kho")
+    assert "<h2" in recent and "<h1" not in recent  # under the figures' h1
+    # a sign-in page keeps the site's header (brand + the way back)
+    assert BLUEPRINTS["login"][0].id == "site-header" and BLUEPRINTS["account"][0].id == "site-header"
+    # gallery: after the hero and the story rows' photos (Creative); Clone keeps its own indexes
+    gal, copy = code(Domain.PORTFOLIO, "project", "gallery", prompt="Studio chụp ảnh cưới Minh Anh")
+    assert f"tone={{i + {1 + min(len(copy.story), 3)}}}" in gal
+
+
+def test_form_pages_may_shrink_to_a_phone_and_no_class_is_shared_with_a_table_button():
+    """A text field's default width must not widen a one-column form past a 320px phone; the catalog's sort box does
+    not reuse the table's `.sort` button class (it made the label look clickable)."""
+    from chromaswarm.developer import app_pages
+    from chromaswarm.developer.creative_sections import _title_count
+    from chromaswarm.agents.planner import BLUEPRINTS
+    css = app_pages.CSS if hasattr(app_pages, "CSS") else open(app_pages.__file__, encoding="utf-8").read()
+    assert ".split > .checkout, .split > .stack { min-width: 0; }" in css
+    assert "grid-template-columns: 112px minmax(0, 1fr)" in css and ".cart-line .product-meta { flex-wrap: wrap" in css
+    copy = build_copy(PipelineState(session_id="c", raw_prompt="Cửa hàng nội thất Mộc Gia", domain=Domain.ECOMMERCE,
+                                    selected_page="catalog", mode="creative"))
+    sec = next(s for s in BLUEPRINTS["catalog"] if s.structure == "title-with-count")
+    assert 'sort-box' in _title_count(sec, copy) and 'className="row t-body sort"' not in _title_count(sec, copy)

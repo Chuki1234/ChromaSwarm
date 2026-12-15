@@ -191,8 +191,9 @@ async def test_interactions(page: Page, swarm: SwarmOverlay, errors: list[str], 
         if is_button:
             # Clicking the tab / option that is already selected rightly changes nothing.
             selected = await page.evaluate(
-                "(s) => { const e = document.querySelector(s); return !!e && ['aria-selected', 'aria-checked', "
-                "'aria-pressed'].some((a) => e.getAttribute(a) === 'true'); }", sel)
+                "(s) => { const e = document.querySelector(s); return !!e && (['aria-selected', 'aria-checked', "
+                "'aria-pressed'].some((a) => e.getAttribute(a) === 'true') || "
+                "!['', 'false', null].includes(e.getAttribute('aria-current'))); }", sel)
             before = await _probe(page, "domSig")
             url_before = page.url
             errors_before = len(errors)

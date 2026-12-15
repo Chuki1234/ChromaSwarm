@@ -139,6 +139,7 @@ BLUEPRINTS: dict[str, list[Section]] = {
         FOOTER,
     ],
     "login": [
+        NAV,  # the brand and the way back to the site: a sign-in page is still the user's site
         Section(id="auth", name="Auth form", structure="split-5-7",
                 content="Form on one side, brand visual on the other",
                 interactive=[_i("email-input", "input", "validate format"),
