@@ -139,6 +139,7 @@ BLUEPRINTS: dict[str, list[Section]] = {
         FOOTER,
     ],
     "login": [
+        NAV,  # the brand and the way back to the site: a sign-in page is still the user's site
         Section(id="auth", name="Auth form", structure="split-5-7",
                 content="Form on one side, brand visual on the other",
                 interactive=[_i("email-input", "input", "validate format"),
@@ -232,7 +233,8 @@ def page_sections(state: PipelineState) -> list[Section]:
     for choice in decisions:
         s = by_id[choice["id"]].model_copy(deep=True)
         s.structure = choice["structure"]
-        s.content += f" — Vai trò: {choice['purpose']}"
+        if choice["purpose"].strip() not in s.content:  # the rules' direction repeats the content as its purpose
+            s.content += f" — Vai trò: {choice['purpose']}"
         if choice.get("surface") in ("base", "alt") and s.structure not in FULL_WIDTH:  # a band has its own ground
             s.surface = "alt" if choice["surface"] == "alt" else None
         if choice.get("motion") == "none":

@@ -34,7 +34,8 @@ _STOPS = {"ở", "tại", "muốn", "bán", "cho", "để", "với", "và", "qu�
           "của", "gần", "trên", "dành", "cần", "mới", "có", "đang", "web", "website", "trang", "làm", "mở", "khu"}
 PLACES = {"hà nội", "sài gòn", "đà nẵng", "đà lạt", "huế", "hội an", "nha trang", "phú quốc", "vũng tàu", "cần thơ",
           "hải phòng", "tp hcm", "tphcm", "hồ chí minh", "quảng ninh", "hạ long", "sa pa", "sapa", "quy nhơn", "biên hòa"}
-CAMEL = re.compile(r"\b([A-Z][a-z]+[A-Z][A-Za-z]+|[A-Z]{2,}[a-z][A-Za-z]*)\b")
+# "StockPilot", "GunplaVN.net": a web address the owner uses as the name keeps its ending
+CAMEL = re.compile(r"\b((?:[A-Z][a-z]+[A-Z][A-Za-z]+|[A-Z]{2,}[a-z][A-Za-z]*)(?:\.(?:com|net|vn|io|co|shop|store|app)(?:\.vn)?)?)\b")
 
 
 def _capital_run(rest: str) -> str | None:

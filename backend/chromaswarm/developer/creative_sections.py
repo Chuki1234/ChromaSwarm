@@ -131,7 +131,7 @@ def _picker(s: Section, c: PageCopy) -> str:
 def _title_count(s: Section, c: PageCopy) -> str:
     inner = f'''        <div className="row between">
           <h1 className="t-h1">Tất cả sản phẩm <span className="t-body muted">{len(c.items)} sản phẩm</span></h1>
-          <div className="row t-body sort"><Select id="sort-select" label="Sắp xếp" value={{sort}} options={{SORTS}} onChange={{(v) => {{
+          <div className="row t-body sort-box"><Select id="sort-select" label="Sắp xếp" value={{sort}} options={{SORTS}} onChange={{(v) => {{
             setSort(v);
             const u = new URL(window.location.href); u.searchParams.set("xep", v);
             window.history.replaceState(null, "", u);  // the grid (its own section) reads it
@@ -165,14 +165,14 @@ def _pdp_main(s: Section, c: PageCopy) -> str:
             <Art label={it.name} src={img === 0 ? it.image : undefined} tone={img} />
             <div className="row">
               {[0, 1, 2].map((i) => (
-                <button key={i} type="button" className={img === i ? "thumb is-active" : "thumb"} aria-label={`Ảnh ${i + 1}`}
+                <button key={i} type="button" className={img === i ? "thumb is-active" : "thumb"} aria-label={`Ảnh ${i + 1}`} aria-pressed={img === i}
                   data-swarm-id={`gallery-thumb-${i + 1}`} data-swarm-role="button" onClick={() => setImg(i)}><Art label="" src={i === 0 ? it.image : undefined} ratio="1 / 1" tone={i} /></button>
               ))}
             </div>
           </div>
           <div className="stack">
             <h1 className="t-h1">{it.name}</h1>
-            <p className="t-h3">{it.price}</p>
+            <p><strong className="t-h3">{it.price}</strong></p>
             {it.note && <p className="t-body muted">{it.note}</p>}
             <div className="row" role="radiogroup" aria-label="Phân loại">
               {["S", "M", "L"].map((v, i) => (
@@ -388,16 +388,23 @@ def feature_screens(c: PageCopy, names: list[str]) -> list[dict]:
     from chromaswarm.developer.app_pages import preview_props
     base = preview_props(c)
     screens = screen_props(c, every=True)
+    # A screen the page already shows whole (the story rows take the first ones, the hero the overview) is not
+    # drawn a second time: an unused screen about the feature comes first, else that screen as its list view.
+    used = set(range(min(3, len(c.story)))) if c.story else set()
     out = []
     for name in names:
         words = _fold(name)
-        # the pack's screen sharing most words with the feature, else the menu item it names, else the overview
-        best = max(screens, key=lambda sc: len(words & sc["_words"]), default=None)
-        if best and words & best["_words"]:
-            out.append({k: v for k, v in best.items() if k != "_words"} | {"title": name})
+        # the pack's screens sharing words with the feature, most first; an unused one wins over a closer used one
+        ranked = sorted((n for n, sc in enumerate(screens) if words & sc["_words"]),
+                        key=lambda n: (n in used, -len(words & screens[n]["_words"])))
+        if ranked:
+            n = ranked[0]
+            shown = {k: v for k, v in screens[n].items() if k != "_words"} | {"title": name}
+            out.append(shown | {"view": "list"} if n in used else shown)
+            used.add(n)
             continue
         on = next((n for n, item in enumerate(base["nav"]) if words & _fold(item)), 0)
-        out.append({**base, "title": name, "on": on})
+        out.append({**base, "title": name, "on": on, "view": "list"})  # the hero already shows the overview whole
     return out
 
 
@@ -428,12 +435,127 @@ def _with_feature_screens(render):
     return wrapped
 
 
+CATEGORY_ART = '<Art label={name} ratio="4 / 5" tone={i + 1} sizes="(min-width: 1024px) 25vw, 70vw" />'
+CATEGORY_CSS = """
+/* Category tiles without a photo of their own (creative_sections._with_category_photos): drawn mark + name */
+.cat-tile { display: flex; flex-direction: column; justify-content: space-between; gap: 24px; min-height: 176px; padding: 24px;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-elevated);
+  transition: border-color var(--duration) var(--ease); }
+.cat-tile:hover { border-color: var(--border-strong); }
+/* the closing band's line of facts is reading text: a readable measure, not the band's whole width */
+/* the footer's last line (© + photo credits) reads at a readable measure; its rule still spans the footer */
+.footer-bottom { padding-right: max(0px, calc(100% - 34em)); }
+.band-note { max-width: 32em; }  /* ~65-75 characters in any of the preset fonts (65ch is ~92 in Geist: its "0" is wide) */
+"""
+
+
+def category_photos(cats: list[str], free: list[str]) -> list[str]:
+    """A spare photo per category showing what the category's name says ("Chân dung" → a portrait), each once;
+    photos that are only scenes of the trade (not labelled, e.g. spa) fit any category. [] when one category has
+    none: the whole row is then drawn (a family photo under "Chân dung" is worse than a drawn mark)."""
+    from chromaswarm.developer.photos import SUBJECTS, _find
+    from chromaswarm.agents.consultant import fold
+    pid = lambda u: u.split("?")[0].rsplit("/", 1)[-1]
+    if len(free) < len(cats):
+        return []
+    if not any(pid(u) in SUBJECTS for u in free):
+        return free[:len(cats)]
+    out, used = [], set()
+    for cat in cats:
+        low, folded = cat.lower(), fold(cat)
+        hit = next((u for u in free if u not in used
+                    and any(_find(w, low, folded) for w in SUBJECTS.get(pid(u), []) if w != "*")), None)
+        if not hit:
+            return []
+        out.append(hit)
+        used.add(hit)
+    return out
+
+
+def category_icons(cats: list[str]) -> list[str]:
+    """One drawing per category, of what it holds ("Bánh kem" → cake); a category whose words name nothing, or whose
+    drawing a tile before already took, gets the next meaning-free one (never the same drawing twice in the row)."""
+    from chromaswarm.developer.icons import mark_for
+    out: list[str] = []
+    for cat in cats:
+        icon = mark_for(cat)
+        if not icon or icon in out:
+            icon = next(k for k in ("box", "tag", "check", "shield", "people", "clock") if k not in out)
+        out.append(icon)
+    return out
+
+
+def _with_category_photos(render):
+    """Category tiles never borrow a product card's photo (the cards below would show the same picture twice):
+    each takes a photo no card, hero or story row shows; when there are not enough, every tile is the
+    category's drawn icon and name (as the story rows become numbered points without spare photos)."""
+    def wrapped(s: Section, c: PageCopy) -> str:
+        out = render(s, c)
+        if not (c.mark and c.categories and CATEGORY_ART in out):
+            return out
+        free = (c.spare_images or [])[min(3, len(c.story)):]  # the story rows take the first spare photos
+        cats = c.categories
+        at = out.index("\n", out.index("const CATS = ")) + 1
+        pics = category_photos(cats, free)
+        if pics:
+            out = out.replace(CATEGORY_ART, CATEGORY_ART.replace("<Art label={name}", "<Art label={name} src={CAT_PICS[i]}"), 1)
+            return out[:at] + f"const CAT_PICS: string[] = {json.dumps(pics)};\n" + out[at:]
+        out = out.replace(CATEGORY_ART, '<span className="icon-chip" aria-hidden><Icon name={CAT_ICONS[i]} /></span>', 1)
+        out = out.replace('className="product scroller-item"', 'className="product scroller-item cat-tile"', 1)
+        out = out[:at] + f"const CAT_ICONS = {json.dumps(category_icons(cats))};\n" + out[at:]
+        if "<Art" not in out:
+            out = out.replace('import { Art } from "@/components/Art";\n', "", 1)
+        if 'from "@/components/Icon"' not in out:
+            first = out.index("import ")
+            out = out[:first] + 'import { Icon } from "@/components/Icon";\n' + out[first:]
+        return out
+    return wrapped
+
+
+_nx.BASE_CSS += CATEGORY_CSS
+_nx.BY_STRUCTURE["horizontal-scroller"] = _with_category_photos(_nx.BY_STRUCTURE["horizontal-scroller"])
 _nx.BY_STRUCTURE["work-list"] = _with_feature_screens(_nx.BY_STRUCTURE["work-list"])
 _nx.BY_STRUCTURE["bento"] = _with_feature_screens(_nx.BY_STRUCTURE["bento"])
 _nx.BY_STRUCTURE["split-7-5"] = _with_lead(_nx.BY_STRUCTURE["split-7-5"])
 _nx.BY_ID["site-footer"] = _with_footer_word(_nx.BY_ID["site-footer"])
 _nx.BY_STRUCTURE["inline-metrics"] = _with_worded_figures(_nx.BY_STRUCTURE["inline-metrics"])
 _nx.BY_STRUCTURE["alternating-z"] = _with_screens(_nx.BY_STRUCTURE["alternating-z"])
+
+
+def _with_card_h2(render):
+    """The catalog's grid follows the page's h1 directly (no h2 between): its cards' names are h2, never a
+    skipped level (h1 → h3). Same look: the class keeps the size."""
+    def wrapped(s: Section, c: PageCopy) -> str:
+        out = render(s, c)
+        if not c.mark:
+            return out
+        return out.replace('<h3 className="t-h4">', '<h2 className="t-h4">').replace("</h3>", "</h2>")
+    return wrapped
+
+
+_nx.BY_STRUCTURE["sidebar-grid-4"] = _with_card_h2(_nx.BY_STRUCTURE["sidebar-grid-4"])
+
+
+def _with_fresh_gallery(render):
+    """The gallery's tiles take the photos after the ones the hero and the story rows already show (they all index
+    the page's one photo list by tone): a project page never shows a photo twice."""
+    def wrapped(s: Section, c: PageCopy) -> str:
+        out = render(s, c)
+        if not c.mark:
+            return out
+        used = 1 + min(len(c.story), 3)
+        return out.replace("tone={i} />", f"tone={{i + {used}}} />", 1)
+    return wrapped
+
+
+_nx.BY_STRUCTURE["gallery"] = _with_fresh_gallery(_nx.BY_STRUCTURE["gallery"])
 # The app window can light any menu item (`on`, default 0 = as before), so a row's screen marks its own item.
 _nx.PRODUCT_PREVIEW_TSX = _nx.PRODUCT_PREVIEW_TSX.replace("label: string };", "label: string; on?: number };", 1).replace(
     "rows, label }: Props)", "rows, label, on = 0 }: Props)", 1).replace('i === 0 ? "is-on"', 'i === on ? "is-on"', 1)
+# `view="list"`: the same screen as its records only (no figures, no chart), for a feature whose screen the page
+# already shows whole: the page never draws one picture twice.
+_nx.PRODUCT_PREVIEW_TSX = _nx.PRODUCT_PREVIEW_TSX.replace("on?: number };", 'on?: number; view?: "list" };', 1).replace(
+    "on = 0 }: Props)", "on = 0, view }: Props)", 1).replace(
+    '          <div className="pp-figs">', '          {view !== "list" && <>\n          <div className="pp-figs">', 1).replace(
+    "          </svg>\n", "          </svg>\n          </>}\n", 1).replace(
+    '<div className="pp" role="img"', '<div className="pp" data-view={view} role="img"', 1)

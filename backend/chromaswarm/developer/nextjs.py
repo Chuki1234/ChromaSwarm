@@ -747,7 +747,7 @@ def _z_rows(s: Section, c: PageCopy) -> str:
 def list_heading(c: PageCopy) -> tuple[str, str]:
     """Heading of the list section: what it is, never a popularity nobody measured ("bán chạy", "mua lại nhiều nhất")."""
     kind = c.order.kind if c.order else ("shop" if c.shop else "lead")
-    return {"shop": ("Sản phẩm", "Chọn món bạn thích"), "booking": ("Dịch vụ", "Chọn dịch vụ hợp với bạn")}.get(
+    return {"shop": ("Sản phẩm", "Chọn sản phẩm bạn thích"), "booking": ("Dịch vụ", "Chọn dịch vụ hợp với bạn")}.get(
         kind, ("Chi tiết", "Những gì bạn nhận được"))
 
 
@@ -808,7 +808,7 @@ def _bento(s: Section, c: PageCopy) -> str:
     button = "" if not (c.mark and c.order and c.order.kind in ("shop", "booking")) else '''
               <button type="button" className="btn btn-ghost" data-swarm-id={`order-item-${i + 1}`} data-swarm-role="button"
                 onClick={() => { if (it.amount && ORDER.cart) { addToCart({ name: it.name, price: it.amount, image: it.image, note: it.note }); setAdded(it.name); } else openOrder(it.name); }}>{it.amount && ORDER.cart ? "Thêm vào giỏ" : "ORDER_WORD"}<span className="sr-only"> {it.name}</span></button>'''
-    inner = inner.replace("ORDER_BUTTON", button.replace("ORDER_WORD", "Đặt dịch vụ này" if c.order and c.order.kind == "booking" else "Đặt món này"))
+    inner = inner.replace("ORDER_BUTTON", button.replace("ORDER_WORD", "Đặt dịch vụ này" if c.order and c.order.kind == "booking" else "Đặt mua"))
     eyebrow, title = list_heading(c)
     inner = inner.replace("LIST_EYEBROW", eyebrow).replace("LIST_TITLE", title)
     inner = inner.replace("CTA_LABEL", _js(c.cta))  # quick view → this very item into the cart, or its order form
@@ -1331,7 +1331,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .container { max-width: var(--container-max); margin-inline: auto; padding-inline: var(--gutter); }
 .s { padding-block: var(--section-y); }
 .s[id] { scroll-margin-top: 80px; }  /* menu links land below the sticky header */
-.product-link { color: inherit; text-decoration: none; }
+.product-link { display: inline-flex; align-items: center; min-height: 48px; color: inherit; text-decoration: none; }  /* a name is a tap target too */
 .product-link:hover, .product-link:focus-visible { text-decoration: underline; text-underline-offset: 4px; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
@@ -1624,7 +1624,7 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
   .filters { display: flex; position: sticky; top: 96px; }
   .filter-toggle { display: none; }
 }
-.filter, .tab { min-height: 48px; padding: 12px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+.filter, .tab { min-height: 48px; min-width: 48px; padding: 12px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
   background: transparent; text-align: left; cursor: pointer; transition: background-color var(--duration) var(--ease); }
 .filter:hover, .tab:hover { background: var(--bg-surface); }
 .filter.is-active, .tab.is-active { background: var(--text-primary); color: var(--bg-primary); border-color: var(--text-primary); }
@@ -1633,6 +1633,8 @@ article.product:hover { transform: translateY(-2px); }  /* one- and two-line nam
 .tab-panel { margin-top: 24px; }
 .thumb { width: 80px; padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: none; cursor: pointer; }
 .thumb:hover, .thumb.is-active { border-color: var(--text-primary); }
+.thumb { transition: opacity var(--duration) var(--ease); }
+.thumb:hover { opacity: 0.85; }  /* the photo shown has the border already: hover still answers */
 
 /* Brief sections: announcement bar, promise strip, picker */
 .s-announce { position: relative; display: flex; align-items: center; justify-content: center; min-height: 40px;

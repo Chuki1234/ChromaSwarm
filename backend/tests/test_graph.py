@@ -130,6 +130,11 @@ def test_cta_and_title_extraction():
     assert extract_cta("Người 30-45 tuổi, muốn họ bấm Đặt lịch xem showroom") == "Đặt lịch xem showroom"
     assert extract_cta("Dân văn phòng, hành động chính: Mua ngay") == "Mua ngay"
     assert extract_cta("Người trẻ") is None
+    # the way Chroma's own placeholder writes it ("…; nút Đặt hàng"); a button's name is capitalised or quoted
+    assert extract_cta("Người chơi mô hình 18–35 tuổi; nút Đặt trước ngay") == "Đặt trước ngay"
+    assert extract_cta("muốn họ bấm nút Mua ngay") == "Mua ngay"
+    assert extract_cta('nút chính là "Đăng ký học thử"') == "Đăng ký học thử"
+    assert extract_cta("khách thích các nút bo tròn") is None
     assert project_title("Mình muốn làm web bán đồ nội thất gỗ sồi tối giản") == "Web bán đồ nội thất gỗ sồi tối giản"
     long = project_title("Mình muốn làm " + "rất " * 30 + "đẹp")
     assert long.endswith("…") and not long[:-1].endswith(" ")

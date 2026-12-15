@@ -63,7 +63,7 @@ ICONS = {k: re.sub(r"(\.\d*?[1-9])0+(?=\D|$)|\.0+(?=\D|$)", r"\1", v) for k, v i
 _MARKS: list[tuple[str, str]] = [
     ("bean", r"ca phe|coffee|rang xay|cafe hat"), ("cup", r"tra\b|tra sua|matcha|quan nuoc|cafe"), ("cake", r"banh kem|banh sinh nhat"),
     ("bread", r"banh mi|tiem banh|banh\b|bakery"), ("flower", r"\bhoa\b|dien hoa|florist"), ("leaf", r"cay canh|cay\b|rau|nong san|huu co|thuc vat"),
-    ("tooth", r"rang\b.*(?:ham|kham|nha khoa|mieng)|nha khoa|phong kham rang|kham rang|nieng rang"), ("lotus", r"\bspa\b|massage|duong sinh|yoga|thien"),
+    ("tooth", r"\brang\b(?:\W+\w+){0,3}?\W+(?:ham|kham|nha khoa|mieng)\b|nha khoa|phong kham rang|kham rang|nieng rang"), ("lotus", r"\bspa\b|massage|duong sinh|yoga|thien"),
     ("scissors", r"cat toc|lam toc|\btoc\b|barber|salon"), ("drop", r"my pham|skincare|serum|cham soc da|nail"), ("gem", r"trang suc|nhan cuoi|day chuyen"),
     ("flame", r"\bnen\b|nen thom|candle"), ("shirt", r"thoi trang|quan ao|\bao\b|vay\b|giay\b|sneaker"), ("sofa", r"noi that|ban ghe|sofa|go soi"),
     ("bowl", r"nha hang|quan an|mon an|am thuc|bun|pho\b|com\b"), ("dumbbell", r"\bgym\b|fitness|the hinh"), ("book", r"khoa hoc|lop hoc|luyen thi|tieng anh|trung tam"),

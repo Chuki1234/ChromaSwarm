@@ -340,9 +340,10 @@ def data_table(s, c) -> str:
     rows = [{"id": f"#{1048 - n}", "who": PEOPLE[n % len(PEOPLE)], "item": names[n % len(names)],
              "date": f"{18 - n:02d}/11", "status": statuses[(n * 3) % 4], "amount": 280000 + (n * 173000) % 1_400_000}
             for n in range(8)]
+    lead = "1" if s.id == "my-bookings" else "2"  # the page's own list is its h1; a table under other figures is an h2
     title = {"my-bookings": "Lịch hẹn của bạn", "submissions": "Bài nộp gần đây"}.get(s.id, "Đơn gần đây")
     inner = '''        <div className="row between align-end">
-          <div className="section-head"><p className="eyebrow">Gần đây</p><h2 className="t-h2">''' + title + '''</h2></div>
+          <div className="section-head"><p className="eyebrow">Gần đây</p><h''' + lead + ''' className="t-h2">''' + title + '''</h''' + lead + '''></div>
           <label className="row t-body table-search"><span className="visually-hidden">Tìm kiếm trong bảng</span>
             <input className="input" type="search" placeholder="Tìm theo mã hoặc tên" value={q} onChange={(e) => setQ(e.target.value)}
               data-swarm-id="table-search" data-swarm-role="input" />
@@ -491,7 +492,7 @@ def plan_cards(s, c) -> str:
               <div className="row between"><h3 className="t-h3">{p.name}</h3>{i === 1 && <span className="pill pill-2">Phổ biến</span>}</div>
               <p className="t-h2 t-num">{(yearly ? Math.round(p.price * 0.8) : p.price).toLocaleString("vi-VN")}₫<span className="t-body muted">/tháng</span></p>
               <p className="t-body muted">{p.note}</p>
-              <button type="button" className={i === 1 ? "btn btn-primary" : "btn btn-ghost"} data-swarm-id={`plan-${i + 1}`} data-swarm-role="button"
+              <button type="button" className={i === 1 ? "btn btn-primary" : "btn btn-ghost"} aria-pressed={chosen === i} data-swarm-id={`plan-${i + 1}`} data-swarm-role="button"
                 onClick={() => setChosen(i)}>{chosen === i ? "Gói hiện tại" : "Chọn gói này"}</button>
               {chosen === i && i !== 0 && <p className="t-caption muted" role="status">Đã chọn — chúng tôi gửi hoá đơn qua email</p>}
             </li>
@@ -512,6 +513,8 @@ for vi, en in [
     ("Bạn chọn ngày, giờ và điền họ tên, số điện thoại nhé.", "Please pick a day and time and enter your name and phone."),
     ("Đã giữ chỗ cho bạn. Tin nhắn xác nhận sẽ được gửi tới số điện thoại của bạn.", "Your slot is held. A confirmation text is on its way."),
     ("Lịch trống trong 7 ngày tới", "Open slots in the next 7 days"), ("Giờ còn trống", "Available times"),
+    ("Chọn ngày trước để xem giờ còn trống.", "Pick a day first to see the available times."),
+    ("Giờ ghi “Hết chỗ” đã có người đặt.", "Times marked “Full” are already booked."),
     ("Đã chọn", "Selected"),
 ]:
     T(vi, en)
@@ -556,7 +559,7 @@ def booking_flow(s, c) -> str:
     slots = ["09:00", "09:45", "10:30", "13:30", "14:15", "15:00", "16:30", "17:15"]
     inner = '''        <div className="split split-7-5 align-start">
           <div className="stack">
-            <div className="section-head"><p className="eyebrow">Lịch trống trong 7 ngày tới</p><h2 className="t-h2">Đặt lịch hẹn</h2></div>
+            <div className="section-head"><p className="eyebrow">Lịch trống trong 7 ngày tới</p><h1 className="t-h2">Đặt lịch hẹn</h1></div>
             <label htmlFor="bk-service" className="t-body">Chọn dịch vụ</label>
             <select id="bk-service" className="input" value={service} onChange={(e) => setService(Number(e.target.value))}
               data-swarm-id="booking-service" data-swarm-role="input">
@@ -572,11 +575,12 @@ def booking_flow(s, c) -> str:
               ))}
             </div>
             <span className="t-body">Giờ còn trống</span>
+            <p id="bk-time-hint" className="t-caption muted">{day === null ? "Chọn ngày trước để xem giờ còn trống." : "Giờ ghi “Hết chỗ” đã có người đặt."}</p>
             <div className="chips" role="radiogroup" aria-label="Chọn giờ">
               {SLOTS.map((t, i) => {
                 const full = day !== null && (i + day * 3) % 5 === 0;
                 return (
-                  <button key={t} type="button" role="radio" aria-checked={time === t} disabled={day === null || full}
+                  <button key={t} type="button" role="radio" aria-checked={time === t} disabled={day === null || full} aria-describedby={day === null || full ? "bk-time-hint" : undefined}
                     className={time === t ? "chip is-active" : "chip"} data-swarm-id={`booking-time-${i + 1}`} data-swarm-role="tab"
                     onClick={() => setTime(t)}><span className="t-num">{t}</span>{full && <span className="t-caption muted">Hết chỗ</span>}</button>
                 );
@@ -584,7 +588,7 @@ def booking_flow(s, c) -> str:
             </div>
           </div>
           <form className="card checkout" noValidate onSubmit={(e) => { e.preventDefault(); confirm(); }}>
-            <h3 className="t-h3">{SERVICES[service].name}</h3>
+            <h2 className="t-h3">{SERVICES[service].name}</h2>
             <p className="t-body muted t-num">{`${SERVICES[service].minutes} phút`}{day !== null ? ` · ${days[day].day}/${days[day].month}` : ""}{time ? ` · ${time}` : ""}</p>
             <label htmlFor="bk-name" className="t-body"><span>Họ và tên</span><Req /></label>
             <input id="bk-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)}
@@ -875,12 +879,18 @@ APP_CSS = """
   clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .form-error:not(:empty) { color: var(--danger); }
 .cart-lines { list-style: none; padding: 0; display: flex; flex-direction: column; }
-.cart-line { display: grid; grid-template-columns: 112px 1fr; gap: 24px; padding-block: 24px; border-bottom: 1px solid var(--border-subtle); }
+.cart-line { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 24px; padding-block: 24px; border-bottom: 1px solid var(--border-subtle); }
+.cart-line .product-meta { flex-wrap: wrap; row-gap: 4px; }  /* name and price share the line until the phone is too narrow */
+@media (max-width: 479px) { .cart-line { grid-template-columns: 88px minmax(0, 1fr); gap: 16px; } }
 .cart-line:first-child { border-top: 1px solid var(--border-subtle); }
 .cart-line-body { gap: 8px; }
 .stepper { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
 .stepper .t-num { min-width: 24px; text-align: center; }
 .checkout { gap: 12px; }
+/* a one-column grid track is as wide as its widest content: a text field's own default width (~240px) made a form
+   wider than a 320px phone. Items may shrink to the track. */
+.split > .checkout, .split > .stack { min-width: 0; }
+.checkout .input { min-width: 0; }
 @media (min-width: 1024px) { .checkout { position: sticky; top: 96px; } }
 .summary { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; border-bottom: 1px solid var(--border-subtle); }
 .summary > div { display: flex; justify-content: space-between; gap: 16px; }
@@ -898,7 +908,7 @@ APP_CSS = """
   border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); overflow: hidden; }
 @media (min-width: 1024px) { .kpis { grid-template-columns: 1.4fr repeat(3, 1fr); } }  /* first figure leads */
 .kpi { display: flex; flex-direction: column; gap: 8px; padding: var(--card-padding); background: var(--bg-primary); }
-.delta { font-size: var(--text-caption); }
+.delta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; font-size: var(--text-caption); }  /* parts wrap as boxes, never overlapping spans */
 .delta.is-up { color: var(--success, var(--text-primary)); }
 .delta.is-down { color: var(--danger); }
 .chart-card { gap: 24px; margin: 0; }

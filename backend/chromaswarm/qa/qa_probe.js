@@ -149,8 +149,8 @@
 
     /** Everything a click could legitimately change. */
     domSig() {
-      const aria = [...document.querySelectorAll("[aria-expanded],[aria-selected],[aria-pressed],[aria-checked],[aria-invalid]")]
-        .map(e => ["aria-expanded", "aria-selected", "aria-pressed", "aria-checked", "aria-invalid"].map(a => e.getAttribute(a)).join(","));
+      const aria = [...document.querySelectorAll("[aria-expanded],[aria-selected],[aria-pressed],[aria-checked],[aria-invalid],[aria-current]")]
+        .map(e => (e.textContent || "").trim().slice(0, 24) + "=" + ["aria-expanded", "aria-selected", "aria-pressed", "aria-checked", "aria-invalid", "aria-current"].map(a => e.getAttribute(a)).join(","));  // which one holds the state counts too
       const inputs = [...document.querySelectorAll("input, select, textarea")].map(e => e.type === "password" ? e.type : e.value);
       return [document.body.innerText.length, document.body.innerText.slice(0, 4000), aria.join(";"), inputs.join(";"),
         location.hash, document.querySelectorAll("[role=dialog]").length, document.body.querySelectorAll("*").length].join("¶");
@@ -192,6 +192,7 @@
         if (!visible(el) || inHScroller(el) || inFloating(el)) continue;
         const r = el.getBoundingClientRect();
         if (r.width >= vw - 1) continue;  // intentional full-bleed block
+        if (r.width <= 2 && r.height <= 2) continue;  // a visually hidden label (1px box) is read aloud, not seen
         if (r.left < min - 0.5 || r.right > vw - min + 0.5)
           out.push({ selector: cssPath(el), section: sectionOf(el), left: Math.round(r.left), right: Math.round(vw - r.right) });
       }
@@ -384,7 +385,9 @@
           mixed.push({ selector: cssPath(el) });
         const tag = el.tagName;
         if (cs.cursor === "pointer" && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA|LABEL|SUMMARY|OPTION)$/.test(tag)
-            && !el.getAttribute("role") && !el.closest("a, button, label, summary") && !el.querySelector("a, button, input"))
+            && !el.getAttribute("role") && !el.querySelector("a, button, input")
+            // words inside a control (incl. an ARIA one: a listbox option, a menu item) inherit its pointer
+            && !el.closest("a, button, label, summary, [role=option], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=tab], [role=button], [role=link], [role=radio], [role=checkbox], [role=switch], [role=treeitem]"))
           clickDivs.push({ selector: cssPath(el), tag: tag.toLowerCase() });
         if (/^(A|BUTTON)$/.test(tag) && !(el.innerText || "").trim() && !el.getAttribute("aria-label")
             && !el.getAttribute("aria-labelledby") && !el.getAttribute("title") && !el.querySelector("img[alt]:not([alt=''])"))
